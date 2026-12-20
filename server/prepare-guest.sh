@@ -22,7 +22,7 @@ make olddefconfig
 for symbol in VIRTIO_BLK EXT4_FS OVERLAY_FS MEMCG CGROUP_BPF PSI NET_NS SECCOMP_FILTER; do
     grep -Fx "CONFIG_$symbol=y" .config
 done
-! grep -Eq '^CONFIG_ANDROID_BINDER_(IPC|FS)=y' .config
+if grep -Eq '^CONFIG_ANDROID_BINDER(_IPC|FS|_FS)=y' .config; then echo 'Unexpected Android binder support'; exit 1; fi
 make -j"$(nproc)" Image
 cp arch/arm64/boot/Image "$work/Image"
 cd "$root"
