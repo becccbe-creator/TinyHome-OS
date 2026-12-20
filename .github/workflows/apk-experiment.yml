@@ -1,0 +1,44 @@
+name: Build 0.7 - ARM64 Android APK experiment
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apk-smoke/**'
+      - '.github/workflows/apk-experiment.yml'
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build original test APK
+        run: bash apk-smoke/build-apk.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tinyhome-smoke-apk
+          path: apk-output/tinyhome-smoke.apk
+          if-no-files-found: error
+  android:
+    needs: apk
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tinyhome-smoke-apk
+          path: apk-output
+      - name: Boot Android and test APK execution
+        run: bash apk-smoke/test-container.sh apk-output/tinyhome-smoke.apk
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tinyhome-0.7-android-report
+          path: android-test-output/
+          if-no-files-found: warn
