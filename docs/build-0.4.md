@@ -35,3 +35,7 @@ itself is not a restricted hardware sandbox; **never boot this draft**.
 
 APK compatibility remains a mandatory future gate, not established here.
 Existing Home Assistant stays unchanged.
+
+Build 0.4.2 omits the unresolved `sound_card` node from the compile-only tree.
+The SoC sound-card references a codec from the PM8953 include; we intentionally
+leave that include and audio out until the PMIC mapping is reviewed.
