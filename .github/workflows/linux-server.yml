@@ -1,0 +1,31 @@
+name: Build 0.10 - Linux Server Edition
+on:
+  push:
+    branches:
+      - server-edition
+    paths:
+      - 'server/**'
+      - '.github/workflows/linux-server.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tinyhome-linux-server
+  cancel-in-progress: false
+jobs:
+  server:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate shell scripts
+        run: |
+          bash -n server/prepare-guest.sh
+          bash -n server/start-server.sh
+          bash -n server/test-server.sh
+      - name: Install kernel and guest dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev debootstrap debian-archive-keyring e2fsprogs qemu-system-arm
+      - name: Build ARM64 Linux and validate offline Home Assistant
+        run: bash server/prepare-guest.sh
