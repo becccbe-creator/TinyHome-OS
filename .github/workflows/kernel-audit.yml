@@ -1,0 +1,30 @@
+name: Build 0.3 - Lenovo kernel source audit
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'device/**'
+      - '.github/workflows/kernel-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Audit exact upstream sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash device/audit-kernels.sh
+      - name: Upload source audit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinyhome-0.3-kernel-audit
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
