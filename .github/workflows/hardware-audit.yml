@@ -1,0 +1,42 @@
+name: Build 0.11 - TB-X704F hardware audit
+on:
+  push:
+    branches: [hardware-edition]
+    paths:
+      - 'hardware/**'
+      - '.github/workflows/hardware-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hardware:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate audit logic and read-only inventory syntax
+        run: |
+          python3 hardware/audit-kernel.py --self-test
+          sh -n hardware/tablet-inventory.sh
+      - name: Fetch pinned Linux kernel source
+        run: |
+          git init linux-source
+          git -C linux-source remote add origin https://github.com/msm8953-mainline/linux.git
+          git -C linux-source fetch --no-tags --depth=1 origin 9e921a3c1eeba9c9826824c8aad6b288227c2682
+          git -C linux-source checkout --detach FETCH_HEAD
+          test "$(git -C linux-source rev-parse HEAD)" = 9e921a3c1eeba9c9826824c8aad6b288227c2682
+      - name: Require exact Lenovo TB-X704F board source
+        run: python3 hardware/audit-kernel.py --kernel linux-source --targets targets.txt
+      - name: Compile matching device trees only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev device-tree-compiler
+          make -C linux-source ARCH=arm64 defconfig
+          while IFS= read -r target; do
+            make -C linux-source ARCH=arm64 -j"$(nproc)" "$target"
+            fdtget -t s "linux-source/arch/arm64/boot/dts/$target" / compatible
+            fdtget -t s "linux-source/arch/arm64/boot/dts/$target" / model
+          done < targets.txt
+          echo "DTB compilation passed; physical boot remains UNVERIFIED."
