@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Compile-only TB-X704F review draft. NEVER boot or flash.
+// Compile-only TB-X704F review draft 0.12.1. NEVER boot or flash.
 // Board ids from owner read-only inspection; legacy reference f21bb40e154a77e3e74da519e2477cf23a6fd261.
 // Do not copy GPIO/voltage/power settings from other devices.
 /dts-v1/;
@@ -19,10 +19,75 @@
 	};
 };
 
-/* The legacy source confirms controller addresses, not modern rail settings.
- * Keep these disabled until board-specific regulator and pinctrl review. */
-&sdhc_1 { status = "disabled"; };
-&sdhc_2 { status = "disabled"; };
+/* Candidate constraints translated from the Lenovo QRD reference, not
+ * electrical measurements. Do not bind the incomplete RPM provider. */
+&rpm_requests {
+	tinyhome_review_regulators: regulators {
+		compatible = "qcom,rpm-pm8953-regulators";
+		status = "disabled";
+
+		review_l5: l5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+		review_l8: l8 {
+			regulator-min-microvolt = <2900000>;
+			regulator-max-microvolt = <2900000>;
+		};
+		review_l11: l11 {
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+		};
+		review_l12: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+		};
+	};
+};
+
+/* The legacy other_ext_mem covers 0x83b00000..0x86800000.
+ * Preserve the existing modern qseecom/smem/reserved nodes; only reserve
+ * the uncovered prefix. The legacy ramoops area is reserved, not used.
+ * Neither translation is permission to boot with this memory map. */
+/ {
+	reserved-memory {
+		review_secure_prefix: reserved@83b00000 {
+			reg = <0x0 0x83b00000 0x0 0x02000000>;
+			no-map;
+		};
+		review_ramoops: reserved@8ee00000 {
+			reg = <0x0 0x8ee00000 0x0 0x00080000>;
+			no-map;
+		};
+	};
+};
+
+/* Legacy pin settings, kept inactive via the disabled controllers.
+ * Card detect GPIO 133 is known but polarity is not yet resolved. */
+&sdc1_cmd_on {
+	/delete-property/ bias-disable;
+	bias-pull-up;
+};
+&sdc1_cmd_off {
+	/delete-property/ bias-disable;
+	bias-pull-up;
+};
+&sdc2_cmd_on { drive-strength = <12>; };
+&sdc2_data_on { drive-strength = <12>; };
+
+&sdhc_1 {
+	vmmc-supply = <&review_l8>;
+	vqmmc-supply = <&review_l5>;
+	status = "disabled";
+};
+&sdhc_2 {
+	vmmc-supply = <&review_l11>;
+	vqmmc-supply = <&review_l12>;
+	pinctrl-0 = <&sdc2_clk_on &sdc2_cmd_on &sdc2_data_on &sdc2_cd_on>;
+	pinctrl-1 = <&sdc2_clk_off &sdc2_cmd_off &sdc2_data_off &sdc2_cd_off>;
+	status = "disabled";
+};
+&hsusb_phy { status = "disabled"; };
 &wcnss { status = "disabled"; };
 &usb3 { status = "disabled"; };
 &gpu { status = "disabled"; };
