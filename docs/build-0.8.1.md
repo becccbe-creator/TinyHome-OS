@@ -1,0 +1,3 @@
+# Build 0.8.1 — netd investigation
+
+Build 0.8 booted the pinned kernel and Debian inside a 4 GiB ARM64 QEMU guest, loaded the Android image and began Android init. Android's netd repeatedly exited with status 1, triggering zygote and audio restarts. Boot completion and APK execution did not pass. Legacy IPv4/IPv6 packet-filter support was omitted in the module-free kernel, a plausible cause (not confirmed). Enable the identified options and legacy cpuset/memory controllers, check real iptables-legacy tables before Android starts, and collect logcat on failure. No external network or physical devices are touched. This remains a generic VM test.
