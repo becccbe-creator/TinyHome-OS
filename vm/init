@@ -4,6 +4,8 @@ set -eu
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+# Connect guest output to the emulated PL011 serial console explicitly.
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
 test "$(uname -m)" = aarch64
 printf 'TINYHOME_VM_ARCH=%s\n' "$(uname -m)"
 printf 'TINYHOME_VM_KERNEL=%s\n' "$(uname -r)"
@@ -11,4 +13,5 @@ printf 'TINYHOME_VM_ALPINE=%s\n' "$(cat /etc/alpine-release)"
 /usr/local/bin/tinyhome-inspect-android
 printf 'TINYHOME_VM_BOOT_PASS\n'
 sync
+sleep 1
 poweroff -f
