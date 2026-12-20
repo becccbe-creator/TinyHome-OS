@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Compile-only TB-X704F review draft. NEVER boot or flash.
+// Board ids from owner read-only inspection; legacy reference f21bb40e154a77e3e74da519e2477cf23a6fd261.
+// Do not copy GPIO/voltage/power settings from other devices.
+/dts-v1/;
+#include "msm8953.dtsi"
+#include "pm8953.dtsi"
+#include "pmi8950.dtsi"
+
+/ {
+	model = "Lenovo TB-X704F (TinyHome compile-only review)";
+	compatible = "lenovo,tb-x704f", "qcom,msm8953";
+	qcom,board-id = <11 0>;
+	qcom,msm-id = <293 0>, <304 0>;
+
+	aliases {
+		mmc0 = &sdhc_1;
+		mmc1 = &sdhc_2;
+	};
+};
+
+/* The legacy source confirms controller addresses, not modern rail settings.
+ * Keep these disabled until board-specific regulator and pinctrl review. */
+&sdhc_1 { status = "disabled"; };
+&sdhc_2 { status = "disabled"; };
+&wcnss { status = "disabled"; };
+&usb3 { status = "disabled"; };
+&gpu { status = "disabled"; };
+&mdss { status = "disabled"; };
+&spmi_bus { status = "disabled"; };
+&pmi8950_smbcharger { status = "disabled"; };
+&pmi8950_fg { status = "disabled"; };
+&pmi8950_wled { status = "disabled"; };
+
+/* Legacy Goodix address is 0x5d on i2c_3. Exact modern compatible
+ * is not confirmed, so do not instantiate a pretend chip. */
+&i2c_3 { status = "disabled"; };
+
+/* A legacy FUSB302 at 0x22 is a candidate, pending connector, interrupt,
+ * power supply and role-switch review. It cannot probe in this draft. */
+&i2c_5 {
+	status = "disabled";
+
+	typec@22 {
+		compatible = "fairchild,fusb302";
+		reg = <0x22>;
+		status = "disabled";
+	};
+};
