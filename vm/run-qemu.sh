@@ -27,7 +27,7 @@ if [[ ! -e "$root/dev/console" ]]; then sudo mknod -m 600 "$root/dev/console" c 
 if [[ ! -e "$root/dev/null" ]]; then sudo mknod -m 666 "$root/dev/null" c 1 3; fi
 (cd "$root"; sudo find . -print0 | sudo cpio --null -o -H newc 2>/dev/null | gzip -n > "$out/initramfs.cpio.gz")
 # TCG avoids requiring KVM access on the public runner.
-timeout 120 qemu-system-aarch64 -machine virt,accel=tcg -cpu cortex-a53 -smp 2 -m 512 -nographic -no-reboot \
+timeout 120 qemu-system-aarch64 -machine virt,accel=tcg -cpu cortex-a53 -smp 2 -m 512 -nographic -no-reboot -nic none \
   -kernel "$out/vmlinuz-virt" -initrd "$out/initramfs.cpio.gz" \
   -append 'console=ttyAMA0 rdinit=/init panic=-1' 2>&1 | tee "$out/qemu-serial.log"
 grep -q '^TINYHOME_VM_BOOT_PASS' "$out/qemu-serial.log"
