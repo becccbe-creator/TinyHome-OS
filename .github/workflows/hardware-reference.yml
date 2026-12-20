@@ -1,0 +1,43 @@
+name: Build 0.11.1 - Lenovo legacy reference audit
+on:
+  push:
+    branches: [hardware-edition]
+    paths:
+      - 'hardware-reference/**'
+      - '.github/workflows/hardware-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch read-only pinned Lenovo reference
+        run: |
+          git init lenovo-reference
+          git -C lenovo-reference remote add origin https://github.com/lukaspieper/android_kernel_lenovo_msm8953.git
+          git -C lenovo-reference fetch --no-tags --depth=1 origin f21bb40e154a77e3e74da519e2477cf23a6fd261
+          git -C lenovo-reference checkout --detach FETCH_HEAD
+          test "$(git -C lenovo-reference rev-parse HEAD)" = f21bb40e154a77e3e74da519e2477cf23a6fd261
+      - name: Inventory hardware reference without building
+        working-directory: lenovo-reference
+        run: |
+          echo 'Kernel version (reference only)'
+          sed -n '1,5p' Makefile
+          config=arch/arm64/configs/lineageos_tbx704_defconfig
+          test -s "$config"
+          echo 'Board-specific paths:'
+          git ls-files | grep -Ei 'tb.?x704|x704|lenovo' | sed -n '1,200p' || true
+          echo 'Candidate legacy device-tree references:'
+          git grep -ilE 'tb.?x704|x704|lenovo' -- ':(glob)arch/**/boot/dts/**/*.dts' ':(glob)arch/**/boot/dts/**/*.dtsi' | sed -n '1,200p' || true
+          echo 'Server capability flags (not a compatibility test):'
+          for flag in NAMESPACES PID_NS NET_NS USER_NS IPC_NS UTS_NS CGROUPS MEMCG OVERLAY_FS SECCOMP SECCOMP_FILTER BRIDGE VETH IP_MULTICAST; do
+            grep -E "^(CONFIG_$flag=|# CONFIG_$flag is not set)" "$config" || printf '%s: unspecified\n' "$flag"
+          done
+          echo 'Hardware configuration flags:'
+          grep -E '^(CONFIG_(TOUCHSCREEN|MMC|WLAN|QCOM|FB_MSM|BATTERY|CHARGER|THERMAL|BT|USB)[A-Z0-9_]*=)' "$config" | sed -n '1,250p' || true
+          echo 'REFERENCE_AUDIT_ONLY: No device boot or modern kernel support is established.'
