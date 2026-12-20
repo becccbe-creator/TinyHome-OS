@@ -1,0 +1,45 @@
+name: Build 0.8 - integrated TinyHome kernel and Android
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'integrated/**'
+      - '.github/workflows/integrated-android.yml'
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash apk-smoke/build-apk.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tinyhome-integrated-apk
+          path: apk-output/tinyhome-smoke.apk
+          if-no-files-found: error
+  integrated:
+    needs: apk
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tinyhome-integrated-apk
+          path: apk-output
+      - name: Install kernel and guest build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev debootstrap debian-archive-keyring e2fsprogs qemu-system-arm
+      - name: Build and boot integrated ARM64 guest
+        run: bash integrated/prepare-guest.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tinyhome-0.8-integration-report
+          path: integrated-output/
+          if-no-files-found: warn
