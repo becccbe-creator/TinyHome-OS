@@ -29,3 +29,7 @@
 &mdss { status = "disabled"; };
 &gpu { status = "disabled"; };
 &wcnss { status = "disabled"; };
+
+// Audio depends on the PM8953 codec definition. Leave out the disabled
+// sound-card node rather than assume board-level PMIC configuration.
+/delete-node/ &sound_card;
