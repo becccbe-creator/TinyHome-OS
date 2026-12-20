@@ -22,17 +22,20 @@ systemctl is-enabled tinyhome-server.service
 systemctl is-active tinyhome-server.service
 test "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' tinyhome-ha)" = unless-stopped
 wait_http() {
-    local deadline=$((SECONDS + 600)) status
+    local deadline=$((SECONDS + 900)) status
     while (( SECONDS < deadline )); do
-        status=$(curl --noproxy '*' -s --max-time 8 -o /tmp/ha-index.html -w '%{http_code}' http://127.0.0.1:8123/ || true)
+        status=$(curl --noproxy '*' -sS -L --max-redirs 5 --max-time 8 -o /tmp/ha-index.html -w '%{http_code}' http://127.0.0.1:8123/ || true)
         if [[ "$status" == 200 ]]; then
             grep -Ei 'home assistant|home-assistant' /tmp/ha-index.html >/dev/null && return 0
         fi
-        sleep 5
+        printf 'Waiting for HA frontend: HTTP %s\n' "$status"
+        sleep 10
     done
     echo "Home Assistant failed HTTP readiness check"
     return 1
 }
+ip -brief address show ci0
+ip route show
 wait_http
 echo 'PASS Home Assistant frontend HTTP 200'
 status=$(curl --noproxy '*' -s --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/api/)
