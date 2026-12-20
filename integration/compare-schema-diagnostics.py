@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 def primary(path):
-    lines = Path(path).read_text().splitlines()
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
     result = Counter()
     for line in lines:
         if ".dtb: " in line:
@@ -14,7 +14,9 @@ def primary(path):
             raise SystemExit("FAIL validator traceback in " + path)
     return result
 
-baseline, candidate, proposed = map(primary, sys.argv[1:4])
+if len(sys.argv) != 4:
+    raise SystemExit("Usage: compare-schema-diagnostics.py BASELINE CANDIDATE PROPOSED")
+baseline, candidate, proposed = map(primary, sys.argv[1:])
 for name, data in (("BASELINE", baseline), ("CANDIDATE_STOCK", candidate),
                    ("CANDIDATE_PROPOSED_BINDINGS", proposed)):
     print(name, "primary diagnostic count:", sum(data.values()))
