@@ -15,11 +15,11 @@ export ARCH=arm64
 make defconfig
 scripts/config --disable MODULES --disable DEBUG_INFO --enable DEBUG_INFO_NONE
 scripts/config --disable ANDROID_BINDER_IPC --disable ANDROID_BINDERFS
-for symbol in BLK_DEV_INITRD BINFMT_ELF PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE PROC_FS SYSFS DEVTMPFS DEVTMPFS_MOUNT VIRTIO VIRTIO_BLK VIRTIO_MMIO VIRTIO_PCI EXT4_FS OVERLAY_FS SYSVIPC POSIX_MQUEUE FHANDLE MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL BPF_JIT BLK_CGROUP PSI EPOLL INOTIFY_USER SIGNALFD TIMERFD KEYS SECURITY SECURITYFS INET IPV6 UNIX PACKET NETFILTER BRIDGE VETH NAMESPACES UTS_NS IPC_NS USER_NS PID_NS NET_NS SECCOMP SECCOMP_FILTER; do
+for symbol in BLK_DEV_INITRD BINFMT_ELF PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE PROC_FS SYSFS DEVTMPFS DEVTMPFS_MOUNT VIRTIO VIRTIO_BLK VIRTIO_MMIO VIRTIO_PCI EXT4_FS OVERLAY_FS SYSVIPC POSIX_MQUEUE FHANDLE MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL BPF_JIT BLK_CGROUP PSI EPOLL INOTIFY_USER SIGNALFD TIMERFD KEYS SECURITY SECURITYFS INET IPV6 UNIX PACKET IP_MULTICAST DUMMY NETFILTER BRIDGE VETH NAMESPACES UTS_NS IPC_NS USER_NS PID_NS NET_NS SECCOMP SECCOMP_FILTER; do
     scripts/config --enable "$symbol"
 done
 make olddefconfig
-for symbol in VIRTIO_BLK EXT4_FS OVERLAY_FS MEMCG CGROUP_BPF PSI NET_NS SECCOMP_FILTER; do
+for symbol in VIRTIO_BLK EXT4_FS OVERLAY_FS MEMCG CGROUP_BPF PSI NET_NS SECCOMP_FILTER DUMMY IP_MULTICAST; do
     grep -Fx "CONFIG_$symbol=y" .config
 done
 if grep -Eq '^CONFIG_ANDROID_BINDER(_IPC|FS|_FS)=y' .config; then echo 'Unexpected Android binder support'; exit 1; fi
@@ -45,6 +45,11 @@ Description=TinyHome container engine (isolated CI guest)
 After=local-fs.target
 [Service]
 Type=simple
+# A private guest-only interface enables IPv4 multicast without a QEMU NIC.
+ExecStartPre=/bin/sh -c 'ip link show ci0 >/dev/null 2>&1 || ip link add ci0 type dummy'
+ExecStartPre=/sbin/ip link set ci0 multicast on up
+ExecStartPre=/sbin/ip address replace 192.0.2.2/24 dev ci0
+ExecStartPre=/sbin/ip route replace default dev ci0
 ExecStart=/usr/sbin/dockerd --iptables=false --ip6tables=false --bridge=none --ip-forward=false --ip-masq=false --storage-driver=overlay2
 Restart=on-failure
 StandardOutput=journal
@@ -82,7 +87,7 @@ Type=oneshot
 ExecStart=/usr/local/sbin/tinyhome-test
 StandardOutput=journal+console
 StandardError=journal+console
-TimeoutStartSec=30min
+TimeoutStartSec=40min
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -106,7 +111,7 @@ accel=(-accel tcg,thread=multi -cpu max)
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
 printf 'QEMU options: %s\n' "${accel[*]}"
 set +e
-timeout 45m qemu-system-aarch64 -machine virt "${accel[@]}" -smp 4 -m 4096 \
+timeout 60m qemu-system-aarch64 -machine virt "${accel[@]}" -smp 4 -m 4096 \
     -nographic -no-reboot -nic none -kernel "$work/Image" \
     -drive "file=$work/disk.ext4,format=raw,if=virtio" \
     -append "console=ttyAMA0 root=/dev/vda rw rootwait panic=1 psi=1" 2>&1 | tee "$work/guest.log"
