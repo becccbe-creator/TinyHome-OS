@@ -1,0 +1,34 @@
+name: Build 0.4 - board draft compile-only
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'board/**'
+      - '.github/workflows/board-draft.yml'
+permissions:
+  contents: read
+jobs:
+  dtc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Fetch pinned experimental kernel source
+        run: |
+          git init /tmp/msm8953
+          git -C /tmp/msm8953 remote add origin https://github.com/msm8953-mainline/linux.git
+          git -C /tmp/msm8953 sparse-checkout init --cone
+          git -C /tmp/msm8953 sparse-checkout set arch/arm64/boot/dts/qcom include/dt-bindings
+          git -C /tmp/msm8953 fetch --no-tags --depth=1 --filter=blob:none origin 9e921a3c1eeba9c9826824c8aad6b288227c2682
+          git -C /tmp/msm8953 checkout --detach FETCH_HEAD
+      - name: Compile and verify disabled device nodes
+        run: bash board/compile-draft.sh /tmp/msm8953
+      - name: Upload text report only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinyhome-0.4-compile-report
+          path: board-output/*.txt
+          if-no-files-found: warn
