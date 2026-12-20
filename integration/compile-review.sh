@@ -16,8 +16,8 @@ scripts/config --disable MODULES --disable DEBUG_INFO --enable DEBUG_INFO_NONE
 scripts/config --disable ANDROID_BINDER_IPC --disable ANDROID_BINDERFS
 # Build candidate drivers into the test Image. These are source-level candidates,
 # not a production config or permission to operate tablet hardware.
-required=(MMC_SDHCI_MSM QCOM_TSENS QCOM_SPMI_TEMP_ALARM WCN36XX QCOM_WCNSS_PIL QCOM_WCNSS_CTRL TOUCHSCREEN_GOODIX TYPEC_FUSB302 DRM_MSM DRM_MSM_MDP5 CHARGER_QCOM_SMBCHG BATTERY_PMI8994_FG)
-for symbol in ARCH_QCOM MMC MMC_SDHCI MMC_SDHCI_PLTFM THERMAL SPMI MFD_SPMI_PMIC I2C EXTCON REGULATOR POWER_SUPPLY WLAN WLAN_VENDOR_ATH CFG80211 MAC80211 RPMSG RPMSG_QCOM_SMD QCOM_SMEM REMOTEPROC INPUT INPUT_TOUCHSCREEN USB TYPEC TYPEC_TCPM DRM IOMMU_SUPPORT QCOM_SCM PM PM_OPP MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL PSI NET_NS SECCOMP SECCOMP_FILTER OVERLAY_FS "${required[@]}"; do
+required=(PINCTRL_MSM8953 REGULATOR_QCOM_SMD_RPM USB_DWC3 USB_DWC3_QCOM PHY_QCOM_QUSB2 MMC_SDHCI_MSM QCOM_TSENS QCOM_SPMI_TEMP_ALARM WCN36XX QCOM_WCNSS_PIL QCOM_WCNSS_CTRL TOUCHSCREEN_GOODIX TYPEC_FUSB302 DRM_MSM DRM_MSM_MDP5 CHARGER_QCOM_SMBCHG BATTERY_PMI8994_FG)
+for symbol in ARCH_QCOM GPIOLIB PINCTRL_MSM QCOM_SMD_RPM USB_GADGET USB_ROLE_SWITCH USB_DWC3_DUAL_ROLE MMC MMC_SDHCI MMC_SDHCI_PLTFM THERMAL SPMI MFD_SPMI_PMIC I2C EXTCON REGULATOR POWER_SUPPLY WLAN WLAN_VENDOR_ATH CFG80211 MAC80211 RPMSG RPMSG_QCOM_SMD QCOM_SMEM REMOTEPROC INPUT INPUT_TOUCHSCREEN USB TYPEC TYPEC_TCPM DRM IOMMU_SUPPORT QCOM_SCM PM PM_OPP MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL PSI NET_NS SECCOMP SECCOMP_FILTER OVERLAY_FS "${required[@]}"; do
     scripts/config --enable "$symbol"
 done
 make olddefconfig
@@ -40,7 +40,7 @@ dtb="arch/arm64/boot/dts/qcom/$target.dtb"
 test "$(fdtget -t u "$dtb" / qcom,board-id)" = "11 0"
 test "$(fdtget -t u "$dtb" / qcom,msm-id)" = "293 0 304 0"
 fdtget -t s "$dtb" / compatible | grep -w 'lenovo,tb-x704f'
-for symbol in sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5; do
+for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5; do
     node="$(fdtget -t s "$dtb" /__symbols__ "$symbol")"
     test "$(fdtget -t s "$dtb" "$node" status)" = disabled
     echo "PASS REVIEW_NODE_DISABLED $symbol"
@@ -48,8 +48,28 @@ done
 node="$(fdtget -t s "$dtb" /__symbols__ i2c_5)"
 test "$(fdtget -t s "$dtb" "$node/typec@22" status)" = disabled
 echo 'PASS draft board identity and disabled hardware nodes'
+# Verify compiled phandle mappings, pin configuration and reserved-memory
+# geometry rather than trusting textual source alone.
+python3 "$root/integration/verify-review-dtb.py" "$dtb"
+# Diagnostic schema pass. Existing upstream/schema gaps are NOT waived.
+# A green compile with diagnostics is explicitly not schema approval.
+command -v dt-mk-schema
+command -v dt-validate
+dt-doc-validate --version
+find Documentation/devicetree/bindings -name '*.yaml' > "$work/schema-files"
+dt-mk-schema -j @"$work/schema-files" > "$work/schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/schema.json"
+schema_rc=0
+dt-validate -s "$work/schema.json" "$dtb" > "$work/validation.log" 2>&1 || schema_rc=$?
+cat "$work/validation.log"
+echo "SCHEMA_EXIT_STATUS=$schema_rc"
+if [ "$schema_rc" -ne 0 ] || [ -s "$work/validation.log" ]; then
+    echo 'SCHEMA_REVIEW_REQUIRED — diagnostics exist; not approved for boot'
+else
+    echo 'SCHEMA_NO_DIAGNOSTICS — not approval for boot'
+fi
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
 test -s arch/arm64/boot/Image
-echo 'TINYHOME_012_COMPILE_PASS — NOT a bootable tablet release'
+echo 'TINYHOME_0121_COMPILE_PASS — NOT a bootable tablet release'
