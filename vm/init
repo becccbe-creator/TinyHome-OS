@@ -1,0 +1,14 @@
+#!/bin/sh
+# QEMU only — not Lenovo boot code.
+set -eu
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+test "$(uname -m)" = aarch64
+printf 'TINYHOME_VM_ARCH=%s\n' "$(uname -m)"
+printf 'TINYHOME_VM_KERNEL=%s\n' "$(uname -r)"
+printf 'TINYHOME_VM_ALPINE=%s\n' "$(cat /etc/alpine-release)"
+/usr/local/bin/tinyhome-inspect-android
+printf 'TINYHOME_VM_BOOT_PASS\n'
+sync
+poweroff -f
