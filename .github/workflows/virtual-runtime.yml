@@ -1,0 +1,32 @@
+name: Build 0.6 - virtual ARM64 runtime
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'runtime/**'
+      - '.github/workflows/virtual-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build and emulation tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross make flex bison bc libssl-dev libelf-dev rsync cpio qemu-system-arm
+      - name: Fetch pinned experimental kernel
+        run: |
+          git init /tmp/msm8953
+          git -C /tmp/msm8953 remote add origin https://github.com/msm8953-mainline/linux.git
+          git -C /tmp/msm8953 fetch --no-tags --depth=1 origin 9e921a3c1eeba9c9826824c8aad6b288227c2682
+          git -C /tmp/msm8953 checkout --detach FETCH_HEAD
+      - name: Compile kernel and execute ARM64 smoke test
+        run: bash runtime/virtual-smoke.sh /tmp/msm8953
+      - name: Upload text reports only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinyhome-0.6-virtual-runtime-report
+          path: runtime-output/
+          if-no-files-found: warn
