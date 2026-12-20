@@ -68,8 +68,46 @@ if [ "$schema_rc" -ne 0 ] || [ -s "$work/validation.log" ]; then
 else
     echo 'SCHEMA_NO_DIAGNOSTICS — not approval for boot'
 fi
+# Compare against a synthetic SoC/PMIC-only baseline using identical schemas.
+# This is not a real board and must never be booted.
+baseline=msm8953-tinyhome-soc-baseline
+cat > "arch/arm64/boot/dts/qcom/$baseline.dts" <<'EOF'
+/dts-v1/;
+#include "msm8953.dtsi"
+#include "pm8953.dtsi"
+#include "pmi8950.dtsi"
+/ {
+    model = "TinyHome synthetic diagnostic baseline";
+    compatible = "lenovo,tb-x704f", "qcom,msm8953";
+    qcom,board-id = <11 0>;
+    qcom,msm-id = <293 0>, <304 0>;
+};
+EOF
+printf '\ndtb-$(CONFIG_ARCH_QCOM) += %s.dtb\n' "$baseline" >> arch/arm64/boot/dts/qcom/Makefile
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$baseline.dtb"
+base_dtb="arch/arm64/boot/dts/qcom/$baseline.dtb"
+base_rc=0
+dt-validate -s "$work/schema.json" "$base_dtb" > "$work/baseline.log" 2>&1 || base_rc=$?
+echo "BASELINE_SCHEMA_EXIT_STATUS=$base_rc"
+cat "$work/baseline.log"
+# Exact diagnostic-line multiset comparison, not a waiver or defect count.
+python3 - "$work/baseline.log" "$work/validation.log" "$base_dtb" "$dtb" <<'PY'
+from collections import Counter
+import sys
+def read(log, dtb):
+    with open(log) as f:
+        return Counter(line.strip().replace(dtb, "<DTB>") for line in f if line.strip())
+base, review = read(sys.argv[1], sys.argv[3]), read(sys.argv[2], sys.argv[4])
+for name, group in (("COMMON", base & review), ("REVIEW_ONLY", review-base), ("BASELINE_ONLY", base-review)):
+    print(f"SCHEMA_{name}_LINES={sum(group.values())}")
+    if name != "COMMON":
+        for line, count in sorted(group.items()):
+            print(f"{name} [{count}] {line}")
+print("SCHEMA_COMPARISON_DIAGNOSTIC_ONLY")
+PY
+test "$base_rc" -eq 0
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
 test -s arch/arm64/boot/Image
-echo 'TINYHOME_0121_COMPILE_PASS — NOT a bootable tablet release'
+echo 'TINYHOME_0122_COMPILE_PASS — NOT a bootable tablet release'
