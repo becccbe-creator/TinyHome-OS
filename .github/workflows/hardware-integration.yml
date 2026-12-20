@@ -1,0 +1,24 @@
+name: Build 0.12 - Lenovo hardware integration (compile only)
+on:
+  push:
+    branches: [hardware-integration]
+    paths:
+      - 'integration/**'
+      - '.github/workflows/hardware-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate script
+        run: bash -n integration/compile-review.sh
+      - name: Install kernel build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev device-tree-compiler
+      - name: Compile review DTB and candidate Linux drivers
+        run: bash integration/compile-review.sh
