@@ -1,0 +1,37 @@
+name: Build 0.1 - ARM64 userspace prototype
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'prototype/**'
+      - '.github/workflows/build-prototype.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  userspace:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ARM64 userspace
+        run: docker build --pull -f prototype/Dockerfile -t tinyhome-os:0.1 .
+      - name: Run smoke test
+        run: |
+          mkdir -p out
+          set -o pipefail
+          docker run --rm tinyhome-os:0.1 | tee out/smoke-test.txt
+      - name: Export non-bootable experimental root filesystem
+        run: |
+          set -euo pipefail
+          container=$(docker create tinyhome-os:0.1)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker export "$container" | gzip -n > out/tinyhome-os-0.1-arm64-rootfs.tar.gz
+          (cd out && sha256sum tinyhome-os-0.1-arm64-rootfs.tar.gz > SHA256SUMS)
+          printf 'Userspace experiment only. DO NOT FLASH.\n' > out/NOT-FLASHABLE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tinyhome-os-0.1-arm64-userspace-NOT-FLASHABLE
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
