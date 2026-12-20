@@ -17,7 +17,7 @@ trap finish EXIT
 echo "TinyHome OS 0.10 Linux server validation"
 uname -a
 test "$(uname -m)" = aarch64
-! grep -w binder /proc/filesystems
+if grep -w binder /proc/filesystems; then echo 'Unexpected Android binder filesystem'; exit 1; fi
 systemctl is-enabled tinyhome-server.service
 systemctl is-active tinyhome-server.service
 test "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' tinyhome-ha)" = unless-stopped
