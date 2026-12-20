@@ -1,0 +1,9 @@
+# Synthetic offline configuration only. No real Home Assistant credentials or data.
+homeassistant:
+  name: TinyHome CI
+  time_zone: Europe/Copenhagen
+http:
+  server_host: 127.0.0.1
+frontend:
+api:
+recorder:
