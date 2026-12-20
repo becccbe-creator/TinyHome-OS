@@ -1,0 +1,10 @@
+out/
+*.img
+*.apk
+*.tar.gz
+*.key
+*.pem
+.env
+secrets.yaml
+configuration.yaml
+backups/
