@@ -25,7 +25,16 @@ done < "$root/compat/android-candidate.config"
 for symbol in BLK_DEV_INITRD BINFMT_ELF PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE PROC_FS SYSFS DEVTMPFS DEVTMPFS_MOUNT VIRTIO VIRTIO_BLK VIRTIO_MMIO VIRTIO_PCI EXT4_FS OVERLAY_FS SYSVIPC POSIX_MQUEUE FHANDLE MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL BPF_JIT BLK_CGROUP PSI EPOLL INOTIFY_USER SIGNALFD TIMERFD KEYS SECURITY SECURITYFS INET IPV6 UNIX PACKET NETFILTER BRIDGE VETH; do
     scripts/config --enable "$symbol"
 done
+while IFS= read -r line; do
+    [[ "$line" == CONFIG_*=y ]] || continue
+    symbol="${line#CONFIG_}"
+    scripts/config --enable "${symbol%=y}"
+done < "$root/support/netd-candidate.config"
 make olddefconfig
+while IFS= read -r line; do
+    [[ "$line" == CONFIG_*=y ]] || continue
+    grep -Fx "$line" .config
+done < "$root/support/netd-candidate.config"
 while IFS= read -r line; do
     [[ "$line" == CONFIG_*=y ]] || continue
     grep -Fx "$line" .config
@@ -45,7 +54,7 @@ guest="$work/rootfs"
 sudo debootstrap --arch=arm64 --variant=minbase \
     --include=systemd-sysv,udev,docker.io,ca-certificates,iproute2,kmod,dbus,procps \
     bookworm "$guest" https://deb.debian.org/debian
-sudo install -m 755 "$root/integrated/guest-test.sh" "$guest/usr/local/sbin/tinyhome-test"
+sudo install -m 755 "$root/support/guest-test-081.sh" "$guest/usr/local/sbin/tinyhome-test"
 sudo install -m 644 "$root/apk-output/tinyhome-smoke.apk" "$guest/root/tinyhome-smoke.apk"
 sudo systemctl --root="$guest" mask docker.service docker.socket
 sudo tee "$guest/etc/systemd/system/tinyhome-test.service" >/dev/null <<'UNIT'
