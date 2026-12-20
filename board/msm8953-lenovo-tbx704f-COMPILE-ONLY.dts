@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Build 0.4: syntax and SoC label verification; NOT a bootable board port.
+/dts-v1/;
+
+#include "msm8953.dtsi"
+
+/ {
+	model = "Lenovo TB-X704F (TinyHome compile-only draft)";
+	compatible = "lenovo,tbx704f", "qcom,msm8953";
+	chassis-type = "tablet";
+};
+
+// Legacy I2C base matches modern i2c_3, address 0x5d.
+// Goodix model, GPIO polarity, pinctrl and regulators remain unverified.
+&i2c_3 {
+	status = "disabled";
+
+	touchscreen@5d {
+		reg = <0x5d>;
+		status = "disabled";
+	};
+};
+
+// Do not enable storage, USB, display, GPU or wireless in this draft.
+// No board-specific voltage, clock, GPIO or firmware settings are applied.
+&sdhc_1 { status = "disabled"; };
+&sdhc_2 { status = "disabled"; };
+&usb3 { status = "disabled"; };
+&mdss { status = "disabled"; };
+&gpu { status = "disabled"; };
+&wcnss { status = "disabled"; };
