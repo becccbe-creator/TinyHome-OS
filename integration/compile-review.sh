@@ -20,6 +20,13 @@ scripts/config --disable ANDROID_BINDER_IPC --disable ANDROID_BINDERFS
 # Build candidate drivers into the test Image. These are source-level candidates,
 # not a production config or permission to operate tablet hardware.
 required=(PINCTRL_MSM8953 REGULATOR_QCOM_SMD_RPM USB_DWC3 USB_DWC3_QCOM PHY_QCOM_QUSB2 MMC_SDHCI_MSM QCOM_TSENS QCOM_SPMI_TEMP_ALARM WCN36XX QCOM_WCNSS_PIL QCOM_WCNSS_CTRL TOUCHSCREEN_GOODIX TYPEC_FUSB302 DRM_MSM DRM_MSM_MDP5 CHARGER_QCOM_SMBCHG BATTERY_PMI8994_FG)
+# 0.13.10: compile the complete candidate CPU thermal/cpufreq dependency
+# chain in the disposable Image, rather than only the TSENS sensor driver.
+# Pinned drivers/cpufreq/Kconfig.arm, drivers/pmdomain/qcom/Kconfig,
+# drivers/clk/qcom/Kconfig, drivers/interconnect/qcom/Kconfig and thermal.
+# No Device Tree trip, cooling map, voltage, or hardware status is changed.
+thermal_required=(CPU_FREQ CPUFREQ_DT ARM_QCOM_CPUFREQ_NVMEM NVMEM NVMEM_QCOM_QFPROM QCOM_CPR4PD QCOM_RPMPD QCOM_CLK_APCS_MSM8953 MSM_GCC_8953 INTERCONNECT INTERCONNECT_QCOM INTERCONNECT_QCOM_MSM8953 INTERCONNECT_CLK THERMAL_OF CPU_THERMAL CPU_FREQ_THERMAL THERMAL_DEFAULT_GOV_STEP_WISE THERMAL_GOV_STEP_WISE)
+required+=("${thermal_required[@]}")
 for symbol in ARCH_QCOM GPIOLIB PINCTRL_MSM QCOM_SMD_RPM USB_GADGET USB_ROLE_SWITCH USB_DWC3_DUAL_ROLE MMC MMC_SDHCI MMC_SDHCI_PLTFM THERMAL SPMI MFD_SPMI_PMIC I2C EXTCON REGULATOR POWER_SUPPLY WLAN WLAN_VENDOR_ATH CFG80211 MAC80211 RPMSG RPMSG_QCOM_SMD QCOM_SMEM REMOTEPROC INPUT INPUT_TOUCHSCREEN USB TYPEC TYPEC_TCPM DRM IOMMU_SUPPORT QCOM_SCM PM PM_OPP MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL PSI NET_NS SECCOMP SECCOMP_FILTER OVERLAY_FS "${required[@]}"; do
     scripts/config --enable "$symbol"
 done
@@ -33,6 +40,15 @@ for symbol in "${required[@]}"; do
         missing=1
     fi
 done
+
+# Gate early, before expensive DTB and schema work. olddefconfig can drop
+# requested symbols whose dependencies are missing.
+test "$missing" -eq 0
+for symbol in "${thermal_required[@]}"; do
+    grep -Fxq "CONFIG_$symbol=y" .config
+    echo "PASS THERMAL_CHAIN_BUILTIN $symbol"
+done
+echo "TINYHOME_01310_THERMAL_CONFIG_PASS count=${#thermal_required[@]} (compile candidates only)"
 
 # Stage a device-tree draft in the temporary kernel tree, not the user device.
 target=msm8953-lenovo-tb-x704f-review
