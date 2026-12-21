@@ -207,6 +207,69 @@ if len(stock) != 1 or proposed:
 print("TINYHOME_0136_GCC_BINDING_PASS stock=1 proposed=0 (unchanged review DTB)")
 PYGCC
 echo 'TINYHOME_013_BINDING_REVIEW_PASS — local schema proposal only'
+# 0.13.7: PM8953 MPP is disabled and already uses the pm8950-mpp driver
+# compatible. The parent schema dispatches gpio@ to pmic-gpio and mpps@
+# to pmic-mpp. Rename the node only, keeping all properties and phandles.
+cp "$dtb" "$work/pre-mpp.dtb"
+old_mpp="$(fdtget -t s "$dtb" /__symbols__ pm8953_mpps)"
+test "${old_mpp##*/}" = gpio@a000
+test "$(fdtget -t s "$dtb" "$old_mpp" compatible)" = "qcom,pm8950-mpp qcom,spmi-mpp"
+test "$(fdtget -t s "$dtb" "$old_mpp" status)" = disabled
+python3 - <<'PYMPP'
+from pathlib import Path
+p = Path("arch/arm64/boot/dts/qcom/pm8953.dtsi")
+text = p.read_text()
+old, new = "pm8953_mpps: gpio@a000 {", "pm8953_mpps: mpps@a000 {"
+if text.count(old) != 1:
+    raise SystemExit("FAIL unexpected PM8953 MPP source")
+p.write_text(text.replace(old, new))
+PYMPP
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+new_mpp="$(fdtget -t s "$dtb" /__symbols__ pm8953_mpps)"
+test "$new_mpp" = "${old_mpp%/*}/mpps@a000"
+test "$(fdtget -t s "$dtb" "$new_mpp" status)" = disabled
+dtc -q -I dtb -O dts "$work/pre-mpp.dtb" > "$work/pre-mpp.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-mpp.dts"
+python3 - "$work/pre-mpp.dts" "$work/post-mpp.dts" "$old_mpp" "$new_mpp" <<'PYDTB'
+from pathlib import Path
+import sys
+a, b = [Path(p).read_text().splitlines() for p in sys.argv[1:3]]
+old_path, new_path = sys.argv[3:]
+# The unsorted dtc dump must be byte-for-byte identical except the node
+# declaration and its symbol path. In particular no phandle or status change.
+if len(a) != len(b):
+    raise SystemExit("FAIL DTB line count changed")
+changes = [(x.strip(), y.strip()) for x, y in zip(a, b) if x != y]
+expected = [("gpio@a000 {", "mpps@a000 {"),
+            (f'pm8953_mpps = "{old_path}";', f'pm8953_mpps = "{new_path}";')]
+if changes != expected:
+    raise SystemExit(f"FAIL unexpected DTB differences: {changes[:10]}")
+print("PASS MPP node name and symbol path are the only DTB changes")
+PYDTB
+python3 "$root/integration/verify-review-dtb.py" "$dtb"
+mpp_rc=0
+dt-validate -s "$work/proposed-schema.json" "$dtb" > "$work/mpp-validation.log" 2>&1 || mpp_rc=$?
+cat "$work/mpp-validation.log"
+test "$mpp_rc" -eq 0
+python3 - "$work/proposed-validation.log" "$work/mpp-validation.log" <<'PYMPPGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+removed, added = before - after, after - before
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith("pmic@0 (qcom,pm8953): gpio@a000:compatible:")})
+if sum(expected.values()) != 2 or removed != expected or added:
+    raise SystemExit(f"FAIL MPP schema delta: removed={removed} added={added}")
+print(f"TINYHOME_0137_MPP_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (disabled)")
+PYMPPGATE
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
