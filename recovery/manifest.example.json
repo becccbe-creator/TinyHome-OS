@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "model": "TB-X704F",
+  "android_build": "",
+  "firmware_source": "",
+  "firmware_digest_reference": "",
+  "files": {
+    "stock_firmware": {
+      "name": "stock_firmware.example",
+      "bytes": 0,
+      "sha256": ""
+    },
+    "ha_backup": {
+      "name": "ha_backup.example",
+      "bytes": 0,
+      "sha256": ""
+    },
+    "restore_rehearsal": {
+      "name": "restore_rehearsal.example",
+      "bytes": 0,
+      "sha256": ""
+    },
+    "device_identity": {
+      "name": "device_identity.example",
+      "bytes": 0,
+      "sha256": ""
+    }
+  }
+}
