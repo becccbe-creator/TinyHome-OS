@@ -1378,6 +1378,163 @@ if sum(expected.values()) != 3 or before - after != expected or after - before:
     raise SystemExit(f"FAIL modem schema delta: removed={before-after} added={after-before}")
 print(f"TINYHOME_01319_MODEM_REVIEW_PASS before={sum(before.values())} after={sum(after.values())} removed=3 added=0 (modem and IPA disabled; no MSS supply guessed)")
 PYMODEMGATE
+# 0.13.20: the analog codec uses the parent PMIC regmap, not named
+# resources or clocks. The digital codec retains its named clock links.
+# Remove only the three unsupported properties from the disabled candidate.
+cp "$dtb" "$work/pre-analog-props.dtb"
+python3 - "$dtb" <<'PYANALOGPROPS'
+from pathlib import Path
+import re
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def node(label):
+    return fdt("-t", "s", dtb, "/__symbols__", label)[0]
+for label in ("wcd_codec", "spmi_bus"):
+    if fdt("-t", "s", dtb, node(label), "status") != ["disabled"]:
+        raise SystemExit("FAIL analog candidate or PMIC enabled")
+p = node("wcd_codec")
+if fdt("-t", "s", dtb, p, "reg-names") != ["pmic-codec-core"] or fdt("-t", "s", dtb, p, "clock-names") != ["mclk"]:
+    raise SystemExit("FAIL inherited analog resource names changed")
+analog = Path("sound/soc/codecs/msm8916-wcd-analog.c").read_text()
+digital = Path("sound/soc/codecs/msm8916-wcd-digital.c").read_text()
+binding = Path("Documentation/devicetree/bindings/sound/qcom,pm8916-wcd-analog-codec.yaml").read_text()
+if "dev_get_regmap(component->dev->parent, NULL)" not in analog or re.search(r"\b(?:\w*clk_\w+|\w*get_resource\w*)\s*\(", analog):
+    raise SystemExit("FAIL analog resource consumer changed")
+if not all(f'devm_clk_get(dev, "{name}")' in digital for name in ("mclk", "ahbix-clk")):
+    raise SystemExit("FAIL digital clock consumers changed")
+if any(re.search(r"^  "+name+r":", binding, re.M) for name in ("reg-names","clocks","clock-names")) or "additionalProperties: false" not in binding:
+    raise SystemExit("FAIL analog binding changed")
+p = Path("arch/arm64/boot/dts/qcom/pm8953.dtsi")
+text = p.read_text()
+start = text.index("wcd_codec: audio-codec@f000 {")
+end = text.index("\n\t\t};", start)
+block = text[start:end]
+old = """\t\t\treg-names = "pmic-codec-core";
+\t\t\tclocks = <&q6afecc LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+\t\t\t\t\t   LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+\t\t\tclock-names = "mclk";
+"""
+if block.count(old) != 1:
+    raise SystemExit("FAIL analog inherited property block changed")
+p.write_text(text[:start] + block.replace(old, "") + text[end:])
+print("PASS analog-only unused property removal supported by pinned driver and binding")
+PYANALOGPROPS
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+dtc -q -I dtb -O dts "$work/pre-analog-props.dtb" > "$work/pre-analog-props.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-analog-props.dts"
+python3 - "$work/pre-analog-props.dts" "$work/post-analog-props.dts" <<'PYANALOGPROPSDIFF'
+from pathlib import Path
+import re
+import sys
+before, after = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+starts = [i for i,line in enumerate(before) if line.strip() == "audio-codec@f000 {"]
+if len(starts) != 1:
+    raise SystemExit("FAIL analog node ambiguous")
+start = starts[0]
+indent = before[start][:-len(before[start].lstrip())]
+end = before.index(indent + "};", start+1)
+names = {"reg-names", "clocks", "clock-names"}
+removed = [i for i in range(start+1,end) if before[i].strip().split(" =",1)[0] in names]
+if len(removed) != 3 or {before[i].strip().split(" =",1)[0] for i in removed} != names:
+    raise SystemExit("FAIL analog property count")
+if [line for i,line in enumerate(before) if i not in removed] != after:
+    raise SystemExit("FAIL unintended DTB delta after analog cleanup")
+print("PASS only three analog properties removed; digital clocks and all other DTB data preserved")
+PYANALOGPROPSDIFF
+analog_props_rc=0
+dt-validate -s "$work/modem-review-schema.json" "$dtb" > "$work/analog-props-validation.log" 2>&1 || analog_props_rc=$?
+cat "$work/analog-props-validation.log"
+test "$analog_props_rc" -eq 0
+python3 - "$work/modem-review-validation.log" "$work/analog-props-validation.log" <<'PYANALOGPROPSGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s,n in before.items() if s.startswith((
+    "pmic@1 (qcom,pm8953): audio-codec@f000:",
+    "audio-codec@f000 (qcom,pm8916-wcd-analog-codec):")) and all(x in s for x in ("'clock-names'","'clocks'","'reg-names'"))})
+if sum(expected.values()) != 2 or before - after != expected or after - before or sum(after.values()) != 1:
+    raise SystemExit(f"FAIL analog properties delta: removed={before-after} added={after-before}")
+if not all(s.startswith("pmic@2 (qcom,pmi8950):") and "fuel-gauge@4000" in s and "smbchager@1000" in s for s in after):
+    raise SystemExit("FAIL unresolved power diagnostic changed")
+print("TINYHOME_01320_ANALOG_PROPS_PASS before=3 after=1 removed=2 added=0 (power diagnostic intentionally unresolved)")
+PYANALOGPROPSGATE
+# Thermal review: verify inherited SoC/PMIC sensor graph and kernel software
+# cooling/shutdown paths. No new trip values or hardware enablement.
+thermal_sha="$(sha256sum "$dtb")"
+python3 - "$dtb" <<'PYTHERMALAUDIT'
+from pathlib import Path
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def node(label):
+    return fdt("-t", "s", dtb, "/__symbols__", label)[0]
+def strings(p, prop):
+    return fdt("-t", "s", dtb, p, prop)
+def nums(p, prop):
+    return list(map(int, fdt("-t", "u", dtb, p, prop)))
+def ph(label):
+    return nums(node(label), "phandle")
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL THERMAL_AUDIT {what}: {actual!r} != {expected!r}")
+    print("PASS THERMAL_AUDIT " + what)
+tsens = node("tsens0")
+check(strings(tsens, "compatible"), ["qcom,msm8953-tsens","qcom,tsens-v2"], "TSENS identity")
+check(nums(tsens, "reg"), [0x4a9000,0x1000,0x4a8000,0x1000], "TSENS inherited registers")
+check(nums(tsens, "#qcom,sensors"), [16], "TSENS sensor count")
+check(nums(tsens, "#thermal-sensor-cells"), [1], "TSENS sensor selector")
+check(strings(tsens, "interrupt-names"), ["uplow","critical"], "TSENS interrupt names")
+check(nums(tsens, "interrupts"), [0,184,4,0,314,4], "TSENS inherited IRQs")
+for cpu, sensor in enumerate((9,10,11,12,4,5,6,7)):
+    label = "cpu" + str(cpu)
+    zone = "/thermal-zones/" + label + "-thermal"
+    check(nums(zone, "thermal-sensors"), ph("tsens0") + [sensor], label + " sensor")
+    check(nums(zone, "polling-delay-passive"), [250], label + " inherited polling")
+    for suffix in ("_alert","_crit"):
+        check(nums(node(label+suffix), "hysteresis"), [2000], label+suffix+" inherited hysteresis")
+    check(nums(node(label), "#cooling-cells"), [2], label + " cooling cells")
+pmic = node("pm8953_temp")
+check(strings(node("spmi_bus"), "status"), ["disabled"], "PMIC parent stays disabled")
+check(strings(pmic,"compatible"), ["qcom,spmi-temp-alarm"], "PMIC alarm identity")
+check(nums(pmic,"reg"), [0x2400], "PMIC alarm register")
+check(nums(pmic,"interrupts"), [0,0x24,0,1], "PMIC inherited IRQ")
+check(strings(pmic,"io-channel-names"), ["thermal"], "PMIC thermal channel name")
+check(nums(pmic,"io-channels"), ph("pm8953_vadc")+[6], "PMIC die ADC link")
+check(nums(pmic,"#thermal-sensor-cells"), [0], "PMIC sensor cells")
+zone="/thermal-zones/pm8953-thermal"
+check(nums(zone,"thermal-sensors"), ph("pm8953_temp"), "PMIC zone sensor")
+for index, kind, value in ((0,"passive",105000),(1,"hot",125000),(2,"critical",145000)):
+    trip=zone+"/trips/trip"+str(index)
+    check(strings(trip,"type"), [kind], "PMIC inherited trip type "+kind)
+    check(nums(trip,"temperature"), [value], "PMIC inherited trip value "+kind)
+    check(nums(trip,"hysteresis"), [0], "PMIC inherited hysteresis "+kind)
+for path, tokens in (
+    ("drivers/thermal/qcom/tsens.c", ('tsens_register_irq(priv, "uplow"', 'tsens_register_irq(priv, "critical"', '.set_trips = tsens_set_trips')),
+    ("drivers/thermal/qcom/qcom-spmi-temp-alarm.c", ('devm_iio_channel_get(&pdev->dev, "thermal")','qcom,spmi-temp-alarm')),
+    ("drivers/thermal/thermal_core.c", ('__hw_protection_trigger(', 'thermal_zone_device_critical_shutdown')),
+    ("drivers/thermal/thermal_of.c", ('of_ops.critical = thermal_zone_device_critical_shutdown;',)),
+    ("drivers/thermal/cpufreq_cooling.c", ('cooling_ops->set_cur_state = cpufreq_set_cur_state;',)),
+    ("drivers/thermal/gov_step_wise.c", ('THERMAL_GOVERNOR_DECLARE(thermal_gov_step_wise)',)),
+):
+    src = Path(path).read_text()
+    for token in tokens:
+        check(token in src, True, path + " " + token)
+print("TINYHOME_01320_THERMAL_AUDIT_PASS (static inherited policy; no measured temperatures or shutdown verified)")
+PYTHERMALAUDIT
+test "$thermal_sha" = "$(sha256sum "$dtb")"
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
@@ -1421,6 +1578,8 @@ check(strings(gauge, "interrupt-names"), ["soc-delta", "mem-avail"], "fuel gauge
 check(len(nums(gauge, "interrupts")), 8, "fuel gauge IRQ tuple count")
 check("monitored-battery" in props(charger), False, "no guessed battery profile")
 check("power-supplies" in props(gauge), False, "no guessed charger reference")
+check("monitored-battery" in props(gauge), False, "no guessed gauge battery profile")
+check('devm_power_supply_get_by_reference(chip->dev, "power-supplies")' in Path("drivers/power/supply/pmi8994_fg.c").read_text(), True, "gauge driver looks up charger reference")
 for token in ("power_supply_get_battery_info", "voltage_max_design_uv", "constant_charge_current_max_ua"):
     check(token in src, True, "charger source prerequisite " + token)
 print("TINYHOME_01314_POWER_REVIEW_PASS (static only; BATTERY_PROFILE_AND_WIRING_UNRESOLVED)")
