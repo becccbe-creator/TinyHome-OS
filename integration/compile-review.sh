@@ -270,6 +270,77 @@ if sum(expected.values()) != 2 or removed != expected or added:
     raise SystemExit(f"FAIL MPP schema delta: removed={removed} added={added}")
 print(f"TINYHOME_0137_MPP_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (disabled)")
 PYMPPGATE
+# 0.13.8: propose the SoC-specific QFPROM compatible for the inherited
+# MSM8953 node, retaining the existing generic driver fallback. The pinned
+# qfprom driver matches qcom,qfprom and enables its write callback only
+# when additional register resources and SoC data/clock are available.
+# This stage must preserve the single corrected/read-only region.
+qnode="$(fdtget -t s "$dtb" /__symbols__ qfprom)"
+test "$(fdtget -t s "$dtb" "$qnode" compatible)" = "qcom,qfprom"
+test "$(fdtget -t x "$dtb" "$qnode" reg)" = "a4000 1000"
+cp "$dtb" "$work/pre-qfprom.dtb"
+python3 - <<'PYQFP'
+from pathlib import Path
+def replace_once(path, old, new):
+    p = Path(path)
+    text = p.read_text()
+    if text.count(old) != 1:
+        raise SystemExit("FAIL unexpected QFPROM source: " + path)
+    p.write_text(text.replace(old, new))
+replace_once("Documentation/devicetree/bindings/nvmem/qcom,qfprom.yaml",
+             "          - qcom,msm8937-qfprom\n",
+             "          - qcom,msm8937-qfprom\n          - qcom,msm8953-qfprom\n")
+replace_once("arch/arm64/boot/dts/qcom/msm8953.dtsi",
+             'compatible = "qcom,qfprom";',
+             'compatible = "qcom,msm8953-qfprom", "qcom,qfprom";')
+PYQFP
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+test "$(fdtget -t s "$dtb" /__symbols__ qfprom)" = "$qnode"
+test "$(fdtget -t s "$dtb" "$qnode" compatible)" = "qcom,msm8953-qfprom qcom,qfprom"
+test "$(fdtget -t x "$dtb" "$qnode" reg)" = "a4000 1000"
+dtc -q -I dtb -O dts "$work/pre-qfprom.dtb" > "$work/pre-qfprom.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-qfprom.dts"
+python3 - "$work/pre-qfprom.dts" "$work/post-qfprom.dts" <<'PYQDTB'
+from pathlib import Path
+import sys
+a, b = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+if len(a) != len(b):
+    raise SystemExit("FAIL QFPROM DTB line count changed")
+changes = [(x.strip(), y.strip()) for x, y in zip(a, b) if x != y]
+# dtc can render string lists with either comma-separated quotes or \0.
+expected = ('compatible = "qcom,qfprom";',
+            'compatible = "qcom,msm8953-qfprom", "qcom,qfprom";')
+alternate = (expected[0], r'compatible = "qcom,msm8953-qfprom\0qcom,qfprom";')
+if changes not in ([expected], [alternate]):
+    raise SystemExit(f"FAIL unexpected QFPROM DTB differences: {changes[:10]}")
+print("PASS QFPROM compatible only; register ranges and all properties unchanged")
+PYQDTB
+python3 "$root/integration/verify-review-dtb.py" "$dtb"
+dt-mk-schema -j @"$work/schema-files" > "$work/qfprom-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/qfprom-schema.json"
+qfprom_rc=0
+dt-validate -s "$work/qfprom-schema.json" "$dtb" > "$work/qfprom-validation.log" 2>&1 || qfprom_rc=$?
+cat "$work/qfprom-validation.log"
+test "$qfprom_rc" -eq 0
+python3 - "$work/mpp-validation.log" "$work/qfprom-validation.log" <<'PYQGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+removed, added = before - after, after - before
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith("efuse@a4000 (qcom,qfprom): compatible:")})
+if sum(expected.values()) != 2 or removed != expected or added:
+    raise SystemExit(f"FAIL QFPROM schema delta: removed={removed} added={added}")
+print(f"TINYHOME_0138_QFPROM_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (single read-only region)")
+PYQGATE
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
