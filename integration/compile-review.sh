@@ -720,6 +720,90 @@ if sum(expected.values()) != 2 or removed != expected or added:
     raise SystemExit(f"FAIL codec clock schema delta: removed={removed} added={added}")
 print(f"TINYHOME_01315_CODEC_CLOCK_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (same named clock mapping)")
 PYCODECGATE
+# 0.13.16: document the three existing QDSP6 voice services in APR.
+# The same missing enum entries trigger diagnostics in APR, SMD and ADSP
+# bindings. Keep the final DTB byte-for-byte identical; ADSP stays disabled.
+apr_sha="$(sha256sum "$dtb")"
+python3 - "$dtb" <<'PYAPRVOICE'
+from pathlib import Path
+import re
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def node(label):
+    return fdt("-t", "s", dtb, "/__symbols__", label)[0]
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL APR_VOICE {what}: {actual!r} != {expected!r}")
+    print("PASS APR_VOICE " + what)
+header = Path("include/dt-bindings/soc/qcom,apr.h").read_text()
+makefile = Path("sound/soc/qcom/qdsp6/Makefile").read_text()
+lpass = node("lpass")
+apr = lpass + "/smd-edge/apr"
+check(fdt("-t", "s", dtb, lpass, "status"), ["disabled"], "ADSP disabled")
+check(fdt("-t", "s", dtb, apr, "compatible"), ["qcom,apr-v2"], "APR transport")
+check(fdt("-t", "u", dtb, apr, "qcom,domain"), ["4"], "ADSP domain")
+check(fdt("-t", "s", dtb, apr, "qcom,smd-channels"), ["apr_audio_svc"], "APR channel")
+services = (("q6mvm", "MVM", 9), ("q6cvs", "CVS", 10), ("q6cvp", "CVP", 11))
+for label, suffix, ident in services:
+    src = Path(f"sound/soc/qcom/qdsp6/{label}.c").read_text()
+    check(f'{{ .compatible = "qcom,{label}" }}' in src and "module_apr_driver(" in src,
+          True, label + " existing APR driver match")
+    check(any(line.startswith("obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE)") and label+".o" in line
+              for line in makefile.splitlines()), True, label + " existing build rule")
+    m = re.search(r"^#define\s+APR_SVC_ADSP_" + suffix + r"\s+(0x[0-9A-Fa-f]+)\s*$", header, re.M)
+    check(int(m.group(1),16) if m else None, ident, label + " pinned service ID")
+    p = node(label)
+    check(p, apr + f"/service@{ident:x}", label + " hierarchy")
+    check(fdt("-t", "s", dtb, p, "compatible"), ["qcom,"+label], label + " compatible")
+    check(fdt("-t", "u", dtb, p, "reg"), [str(ident)], label + " compiled service ID")
+check(node("q6voicedai"), node("q6mvm") + "/dais", "voice DAI hierarchy")
+check(fdt("-t", "s", dtb, node("q6voicedai"), "compatible"), ["qcom,q6voice-dais"], "voice DAI compatible")
+p = Path("Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml")
+text = p.read_text()
+old = "          - qcom,q6adm\n          - qcom,q6apm\n"
+new = "          - qcom,q6adm\n          - qcom,q6mvm\n          - qcom,q6cvs\n          - qcom,q6cvp\n          - qcom,q6apm\n"
+if text.count(old) != 1:
+    raise SystemExit("FAIL APR binding source changed")
+# Add only the three exact compatible strings with matching drivers;
+# no wildcard, changes to shared service ranges or firmware selection.
+p.write_text(text.replace(old, new))
+PYAPRVOICE
+git diff --check
+dt-mk-schema -j @"$work/schema-files" > "$work/apr-voice-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/apr-voice-schema.json"
+apr_rc=0
+dt-validate -s "$work/apr-voice-schema.json" "$dtb" > "$work/apr-voice-validation.log" 2>&1 || apr_rc=$?
+cat "$work/apr-voice-validation.log"
+test "$apr_rc" -eq 0
+test "$apr_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/codec-clock-validation.log" "$work/apr-voice-validation.log" <<'PYAPRGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter()
+for service, addr in (("q6mvm", "9"), ("q6cvs", "a"), ("q6cvp", "b")):
+    for prefix in ("remoteproc@c200000 (qcom,msm8953-adsp-pil): smd-edge:apr:",
+                   "smd-edge: apr:", "apr (qcom,apr-v2): "):
+        matches = Counter({s: n for s,n in before.items()
+            if s.startswith(prefix + f"service@{addr}:compatible:0:")
+            and f"'qcom,{service}' is not one of" in s})
+        if sum(matches.values()) != 1:
+            raise SystemExit(f"FAIL expected one APR diagnostic: {prefix}{service}")
+        expected.update(matches)
+removed, added = before - after, after - before
+if sum(expected.values()) != 9 or removed != expected or added:
+    raise SystemExit(f"FAIL APR voice schema delta: removed={removed} added={added}")
+print(f"TINYHOME_01316_APR_VOICE_PASS before={sum(before.values())} after={sum(after.values())} removed=9 added=0 (unchanged DTB, ADSP disabled)")
+PYAPRGATE
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
