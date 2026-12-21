@@ -1,0 +1,22 @@
+name: TinyHome OS 0.13 - read-only tablet evidence
+on:
+  push:
+    branches: [hardware-integration]
+    paths:
+      - 'hardware/tablet-server-evidence.sh'
+      - 'hardware/test-tablet-server-evidence.py'
+      - '.github/workflows/tablet-evidence.yml'
+permissions:
+  contents: read
+jobs:
+  evidence-fixtures:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate read-only collector and fixture tests
+        run: |
+          sh -n hardware/tablet-server-evidence.sh
+          python3 hardware/test-tablet-server-evidence.py
