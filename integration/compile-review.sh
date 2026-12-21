@@ -341,6 +341,91 @@ if sum(expected.values()) != 2 or removed != expected or added:
     raise SystemExit(f"FAIL QFPROM schema delta: removed={removed} added={added}")
 print(f"TINYHOME_0138_QFPROM_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (single read-only region)")
 PYQGATE
+# 0.13.9: align APCS binding register order with its own example and the
+# pinned MSM8953 DTS; apcs_get_regmap uses named resources in the driver.
+# The fifth cci-icc clock is used by devm_pm_opp_set_clkname. Preserve the
+# four-clock example as a valid form; never change register addresses,
+# assigned clock rates, CPR settings or the DTB to silence diagnostics.
+apcs_dtb_sha="$(sha256sum "$dtb")"
+python3 - <<'PYAPCS'
+from pathlib import Path
+p = Path("Documentation/devicetree/bindings/clock/qcom,apcs-msm8953.yaml")
+text = p.read_text()
+def replace_once(old, new):
+    global text
+    if text.count(old) != 1:
+        raise SystemExit("FAIL unexpected APCS binding source: " + old)
+    text = text.replace(old, new)
+replace_once("""  reg:
+    items:
+      - description: CPU0 Mux/Divider/Gate region
+      - description: CPU0 Mux/Divider/Gate region
+      - description: CCI Mux/Divider/Gate region
+      - description: CPU0 PLL region
+      - description: CPU4 PLL region
+      - description: CCI PLL region
+
+  reg-names:
+    items:
+      - const: cpu0_rcg_cbr
+      - const: cpu4_rcg_cbr
+      - const: cci_rcg_cbr
+      - const: cpu0_pll
+      - const: cpu4_pll
+      - const: cci_pll
+""", """  reg:
+    items:
+      - description: CPU4 Mux/Divider/Gate region
+      - description: CPU4 PLL region
+      - description: CPU0 Mux/Divider/Gate region
+      - description: CPU0 PLL region
+      - description: CCI PLL region
+      - description: CCI Mux/Divider/Gate region
+
+  reg-names:
+    items:
+      - const: cpu4_rcg_cbr
+      - const: cpu4_pll
+      - const: cpu0_rcg_cbr
+      - const: cpu0_pll
+      - const: cci_pll
+      - const: cci_rcg_cbr
+""")
+replace_once("  clocks:\n    items:", "  clocks:\n    minItems: 4\n    items:")
+replace_once("      - description: auxillary external clock (GPLL4)\n",
+             "      - description: auxillary external clock (GPLL4)\n"
+             "      - description: Cache interconnect clock used for OPP control\n")
+replace_once("  clock-names:\n    items:", "  clock-names:\n    minItems: 4\n    items:")
+replace_once("      - const: gpll4\n", "      - const: gpll4\n      - const: cci-icc\n")
+replace_once("<&gcc GPLL2_EARLY>;\n", "<&gcc GPLL2_EARLY>,\n")
+p.write_text(text)
+PYAPCS
+git diff --check
+dt-mk-schema -j @"$work/schema-files" > "$work/apcs-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/apcs-schema.json"
+apcs_rc=0
+dt-validate -s "$work/apcs-schema.json" "$dtb" > "$work/apcs-validation.log" 2>&1 || apcs_rc=$?
+cat "$work/apcs-validation.log"
+test "$apcs_rc" -eq 0
+test "$apcs_dtb_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/qfprom-validation.log" "$work/apcs-validation.log" <<'PYAPCSGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+removed, added = before - after, after - before
+prefix = "clock-controller@b011050 (qcom,apcs-cc-msm8953): "
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith(prefix) and s[len(prefix):].startswith(("clock-names:", "clocks:", "reg-names:"))})
+if sum(expected.values()) != 7 or removed != expected or added:
+    raise SystemExit(f"FAIL APCS schema delta: removed={removed} added={added}")
+print(f"TINYHOME_0139_APCS_PASS before={sum(before.values())} after={sum(after.values())} removed=7 added=0 (unchanged DTB)")
+PYAPCSGATE
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
