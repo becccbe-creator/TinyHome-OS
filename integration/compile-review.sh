@@ -804,6 +804,191 @@ if sum(expected.values()) != 9 or removed != expected or added:
     raise SystemExit(f"FAIL APR voice schema delta: removed={removed} added={added}")
 print(f"TINYHOME_01316_APR_VOICE_PASS before={sum(before.values())} after={sum(after.values())} removed=9 added=0 (unchanged DTB, ADSP disabled)")
 PYAPRGATE
+# 0.13.17: distinguish disabled legacy PMIC auxiliaries from newer IP.
+# Local review bindings describe only the inherited candidate nodes; not
+# upstream submissions, electrical approval, or changes to the DTB.
+aux_sha="$(sha256sum "$dtb")"
+python3 - "$dtb" <<'PYAUX'
+from pathlib import Path
+import re
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def node(label):
+    return fdt("-t", "s", dtb, "/__symbols__", label)[0]
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL PMIC_AUX {what}: {actual!r} != {expected!r}")
+    print("PASS PMIC_AUX " + what)
+def strings(label, prop):
+    return fdt("-t", "s", dtb, node(label), prop)
+def nums(label, prop):
+    return list(map(int, fdt("-t", "u", dtb, node(label), prop)))
+for label in ("spmi_bus", "pmi8950_haptics", "atc_leds", "pmi8950_wled"):
+    check(strings(label, "status"), ["disabled"], label + " disabled")
+check(strings("pmi8950_haptics", "compatible"), ["qcom,pmi8950-haptics", "qcom,pmi8998-haptics"], "legacy haptics identity")
+check(nums("pmi8950_haptics", "reg"), [0xc000], "haptics inherited register")
+check(strings("pmi8950_haptics", "interrupt-names"), ["short", "play"], "haptics IRQ names")
+check(nums("pmi8950_haptics", "interrupts"), [3,192,0,3,3,192,1,3], "haptics inherited IRQs")
+check(nums("pmi8950_haptics", "qcom,play-mode"), [0], "haptics inherited mode")
+check(strings("atc_leds", "compatible"), ["qcom,leds-atc"], "ATC identity")
+check(nums("atc_leds", "reg"), [0x1243], "ATC inherited register")
+check(strings("atc_leds", "label"), ["charging"], "ATC inherited label")
+check(strings("pmi8950_wled", "compatible"), ["qcom,pmi8950-wled"], "WLED remains distinct")
+check(nums("pmi8950_wled", "reg"), [0xd800,0xd900], "WLED inherited registers")
+src = Path("drivers/input/misc/pmi8998-haptics.c").read_text()
+for token in ('{ .compatible = "qcom,pmi8998-haptics" }',
+              'of_property_read_u32(node, "reg", &haptics->base)',
+              'platform_get_irq_byname(pdev, "play")',
+              'platform_get_irq_byname(pdev, "short")',
+              'of_property_read_u32(node, "qcom,play-mode", &val)',
+              'val != HAP_PLAY_BUFFER && val != HAP_PLAY_DIRECT'):
+    check(token in src, True, "haptics driver " + token)
+header = Path("include/dt-bindings/input/qcom,spmi-haptics.h").read_text()
+for name, value in (("DIRECT", "0"), ("BUFFER", "1")):
+    check(bool(re.search(r"^#define\s+HAP_PLAY_"+name+r"\s+"+value+r"\s*$", header, re.M)), True, "haptics header " + name)
+src = Path("drivers/leds/leds-atc.c").read_text()
+for token in ('{ .compatible = "qcom,leds-atc", }',
+              'of_get_address(pdev->dev.of_node, 0, NULL, NULL)',
+              'of_property_read_string(pdev->dev.of_node, "label", &led->cdev.name)'):
+    check(token in src, True, "ATC driver " + token)
+root = Path("Documentation/devicetree/bindings")
+schemas = {
+    "input/qcom,pmi8950-haptics-review.yaml": """# SPDX-License-Identifier: GPL-2.0-only
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/qcom,pmi8950-haptics-review.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: PMI8950 legacy haptics (TinyHome compile review only)
+
+description: |
+  Narrow local schema for the inherited disabled PMI8950 node and its
+  PMI8998 driver fallback. Not a complete upstream binding or proof of wiring.
+
+properties:
+  compatible:
+    items:
+      - const: qcom,pmi8950-haptics
+      - const: qcom,pmi8998-haptics
+  reg:
+    maxItems: 1
+  interrupts:
+    items:
+      - description: Short circuit interrupt
+      - description: Play interrupt
+  interrupt-names:
+    items:
+      - const: short
+      - const: play
+  qcom,play-mode:
+    description: Direct (0) or buffer (1), as accepted by the pinned driver.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-names
+
+additionalProperties: false
+""",
+    "leds/qcom,leds-atc-review.yaml": """# SPDX-License-Identifier: GPL-2.0-only
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/qcom,leds-atc-review.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm ATC charging LED (TinyHome compile review only)
+
+description: |
+  Local schema for the inherited disabled ATC LED, not the WLED backlight.
+
+properties:
+  compatible:
+    const: qcom,leds-atc
+  reg:
+    maxItems: 1
+  label: true
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+""",
+}
+for path, schema in schemas.items():
+    p = root / path
+    if p.exists():
+        raise SystemExit("FAIL unexpected existing local binding " + path)
+    p.write_text(schema)
+p = root / "mfd/qcom,spmi-pmic.yaml"
+text = p.read_text()
+for old, new in (
+    ('    $ref: /schemas/input/qcom,spmi-haptics.yaml#\n', """    if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,pmi8950-haptics
+      required:
+        - compatible
+    then:
+      $ref: /schemas/input/qcom,pmi8950-haptics-review.yaml#
+    else:
+      $ref: /schemas/input/qcom,spmi-haptics.yaml#
+"""),
+    ('    $ref: /schemas/leds/backlight/qcom-wled.yaml#\n    unevaluatedProperties: false\n', """    if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,leds-atc
+      required:
+        - compatible
+    then:
+      $ref: /schemas/leds/qcom,leds-atc-review.yaml#
+    else:
+      $ref: /schemas/leds/backlight/qcom-wled.yaml#
+      unevaluatedProperties: false
+"""),
+):
+    if text.count(old) != 1:
+        raise SystemExit("FAIL PMIC binding source changed")
+    text = text.replace(old, new)
+p.write_text(text)
+PYAUX
+git diff --check
+printf '%s\n' Documentation/devicetree/bindings/input/qcom,pmi8950-haptics-review.yaml Documentation/devicetree/bindings/leds/qcom,leds-atc-review.yaml >> "$work/schema-files"
+dt-mk-schema -j @"$work/schema-files" > "$work/pmic-aux-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/pmic-aux-schema.json"
+aux_rc=0
+dt-validate -s "$work/pmic-aux-schema.json" "$dtb" > "$work/pmic-aux-validation.log" 2>&1 || aux_rc=$?
+cat "$work/pmic-aux-validation.log"
+test "$aux_rc" -eq 0
+test "$aux_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/apr-voice-validation.log" "$work/pmic-aux-validation.log" <<'PYAUXGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+haptics = Counter({s: n for s,n in before.items() if s.startswith((
+    "pmic@3 (qcom,pmi8950): haptics@c000:",
+    "haptics@c000 (qcom,pmi8950-haptics): qcom,play-mode:"))})
+atc = Counter({s: n for s,n in before.items()
+    if s.startswith("pmic@2 (qcom,pmi8950): leds@1243:")})
+removed, added = before - after, after - before
+if sum(haptics.values()) != 8 or sum(atc.values()) != 2 or removed != haptics + atc or added:
+    raise SystemExit(f"FAIL PMIC auxiliary schema delta: removed={removed} added={added}")
+print(f"TINYHOME_01317_PMIC_AUX_PASS before={sum(before.values())} after={sum(after.values())} removed=10 added=0 (unchanged DTB, disabled)")
+PYAUXGATE
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
