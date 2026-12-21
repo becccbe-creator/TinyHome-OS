@@ -544,6 +544,120 @@ if sum(expected.values()) != 1 or removed != expected or added:
     raise SystemExit(f"FAIL APCS naming delta: removed={removed} added={added}")
 print(f"TINYHOME_01313_APCS_NAME_PASS before={sum(before.values())} after={sum(after.values())} removed=1 added=0 (legacy fallback)")
 PYAPCSNAMEGATE
+# 0.13.14: describe three existing CAMSS interconnect paths from the
+# pinned driver. The camera remains disabled; no DTS or bandwidth change.
+camss_node="$(fdtget -t s "$dtb" /__symbols__ camss)"
+test "$(fdtget -t s "$dtb" "$camss_node" status)" = disabled
+test "$(fdtget -t s "$dtb" "$camss_node" interconnect-names)" = "cam_vfe0_mem cam_vfe1_mem cam_ahb"
+camss_sha="$(sha256sum "$dtb")"
+python3 - <<'PYCAMSS'
+from pathlib import Path
+import re
+driver = Path("drivers/media/platform/qcom/camss/camss.c").read_text()
+resource = driver.split("static const struct resources_icc icc_res_8x53[] = {", 1)[1].split("\n};", 1)[0]
+if set(re.findall(r'\.name = "([^"]+)"', resource)) != {"cam_ahb", "cam_vfe0_mem", "cam_vfe1_mem"}:
+    raise SystemExit("FAIL CAMSS source resource names changed")
+soc = driver.split("static const struct camss_resources msm8953_resources = {", 1)[1].split("\n};", 1)[0]
+if ".icc_res = icc_res_8x53," not in soc or "icc_res[i].name" not in driver:
+    raise SystemExit("FAIL CAMSS driver resource mapping changed")
+p = Path("Documentation/devicetree/bindings/media/qcom,msm8953-camss.yaml")
+text = p.read_text()
+old = "  iommus:\n    maxItems: 1\n"
+new = old + """
+  interconnects:
+    items:
+      - description: VFE0 to memory
+      - description: VFE1 to memory
+      - description: CPU to camera configuration bus
+
+  interconnect-names:
+    items:
+      - const: cam_vfe0_mem
+      - const: cam_vfe1_mem
+      - const: cam_ahb
+"""
+if text.count(old) != 1 or text.count("additionalProperties: false\n") != 1:
+    raise SystemExit("FAIL CAMSS binding source changed")
+text = text.replace(old, new)
+# Preserve existing examples without paths, but require names and paths
+# together when either appears. The closed schema stays closed.
+text = text.replace("additionalProperties: false\n",
+    "dependencies:\n  interconnects: [interconnect-names]\n  interconnect-names: [interconnects]\n\nadditionalProperties: false\n")
+p.write_text(text)
+PYCAMSS
+git diff --check
+dt-mk-schema -j @"$work/schema-files" > "$work/camss-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/camss-schema.json"
+camss_rc=0
+dt-validate -s "$work/camss-schema.json" "$dtb" > "$work/camss-validation.log" 2>&1 || camss_rc=$?
+cat "$work/camss-validation.log"
+test "$camss_rc" -eq 0
+test "$camss_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/apcs-name-validation.log" "$work/camss-validation.log" <<'PYCAMSSGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith("camss@1b00020 (qcom,msm8953-camss):")
+    and "'interconnect-names', 'interconnects'" in s})
+removed, added = before - after, after - before
+if sum(expected.values()) != 1 or removed != expected or added:
+    raise SystemExit(f"FAIL CAMSS schema delta: removed={removed} added={added}")
+print(f"TINYHOME_01314_CAMSS_PASS before={sum(before.values())} after={sum(after.values())} removed=1 added=0 (unchanged DTB, disabled)")
+PYCAMSSGATE
+# Battery safety review: preserve disabled charger and fuel gauge.
+# Pinned drivers use IRQ names and the charger requires battery information;
+# this records unresolved prerequisites, not approval of electrical wiring.
+python3 - "$dtb" <<'PYPOWER'
+from pathlib import Path
+import re
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def node(label):
+    return fdt("-t", "s", dtb, "/__symbols__", label)[0]
+def strings(path, prop):
+    return fdt("-t", "s", dtb, path, prop)
+def nums(path, prop):
+    return list(map(int, fdt("-t", "u", dtb, path, prop)))
+def props(path):
+    return set(fdt("-p", dtb, path))
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL POWER_REVIEW {what}: {actual!r} != {expected!r}")
+    print("PASS POWER_REVIEW " + what)
+for label in ("spmi_bus", "pmi8950_smbcharger", "pmi8950_fg"):
+    check(strings(node(label), "status"), ["disabled"], label + " disabled")
+charger = node("pmi8950_smbcharger")
+gauge = node("pmi8950_fg")
+check(strings(charger, "compatible"), ["qcom,pmi8950-smbchg"], "charger identity")
+check(strings(gauge, "compatible"), ["qcom,pmi8996-fg"], "fuel gauge identity")
+check(nums(charger, "reg"), [0x1000], "charger inherited register")
+check(nums(gauge, "reg"), [0x4000], "fuel gauge inherited register")
+src = Path("drivers/power/supply/qcom-smbchg.c").read_text()
+irq_table = src.split("const struct smbchg_irq smbchg_irqs[] = {", 1)[1].split("\n};", 1)[0]
+driver_names = set(re.findall(r'\{ "([^"]+)",', irq_table))
+names = strings(charger, "interrupt-names")
+check(len(names), 31, "charger IRQ name count")
+check(len(nums(charger, "interrupts")), 4 * len(names), "charger IRQ tuple count")
+check(len(set(names)), len(names), "unique charger IRQ names")
+check(set(names), driver_names, "charger driver IRQ name set")
+check(strings(gauge, "interrupt-names"), ["soc-delta", "mem-avail"], "fuel gauge IRQ names")
+check(len(nums(gauge, "interrupts")), 8, "fuel gauge IRQ tuple count")
+check("monitored-battery" in props(charger), False, "no guessed battery profile")
+check("power-supplies" in props(gauge), False, "no guessed charger reference")
+for token in ("power_supply_get_battery_info", "voltage_max_design_uv", "constant_charge_current_max_ua"):
+    check(token in src, True, "charger source prerequisite " + token)
+print("TINYHOME_01314_POWER_REVIEW_PASS (static only; BATTERY_PROFILE_AND_WIRING_UNRESOLVED)")
+PYPOWER
 # 0.13.11: check final compiled WCNSS topology against the pinned SoC
 # source. Keep remoteproc disabled and leave IRIS identity/firmware unknown.
 python3 - "$dtb" <<'PYWLAN'
