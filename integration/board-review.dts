@@ -89,6 +89,9 @@
 };
 &hsusb_phy { status = "disabled"; };
 &wcnss { status = "disabled"; };
+/* Wi-Fi model: modem and IPA remain inactive pending board evidence. */
+&mpss { status = "disabled"; };
+&ipa { status = "disabled"; };
 &usb3 { status = "disabled"; };
 &gpu { status = "disabled"; };
 &mdss { status = "disabled"; };

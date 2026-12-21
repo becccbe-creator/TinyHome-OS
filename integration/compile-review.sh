@@ -87,7 +87,7 @@ dtb="arch/arm64/boot/dts/qcom/$target.dtb"
 test "$(fdtget -t u "$dtb" / qcom,board-id)" = "11 0"
 test "$(fdtget -t u "$dtb" / qcom,msm-id)" = "293 0 304 0"
 fdtget -t s "$dtb" / compatible | grep -w 'lenovo,tb-x704f'
-for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5; do
+for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5 mpss ipa; do
     node="$(fdtget -t s "$dtb" /__symbols__ "$symbol")"
     test "$(fdtget -t s "$dtb" "$node" status)" = disabled
     echo "PASS REVIEW_NODE_DISABLED $symbol"
@@ -1189,6 +1189,195 @@ if sum(expected.values()) != 2 or before - after != expected or after - before:
     raise SystemExit(f"FAIL analog register delta: removed={before-after} added={after-before}")
 print(f"TINYHOME_01318_ANALOG_REG_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (one address, codec disabled)")
 PYANALOGGATE
+# 0.13.19: review the disabled modem and IPA2 Lite path.
+# The pinned MSM8953 remoteproc driver attaches CX and MX only; its MSS
+# active regulator is separate. Never guess a third domain or a supply.
+modem_sha="$(sha256sum "$dtb")"
+python3 - "$dtb" <<'PYMODEM'
+from pathlib import Path
+import re
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(path, prop, kind="s"):
+    return subprocess.check_output(["fdtget", "-t", kind, dtb, path, prop], text=True).split()
+def node(label):
+    return fdt("/__symbols__", label)[0]
+def nums(path, prop):
+    return list(map(int, fdt(path, prop, "u")))
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL MODEM_REVIEW {what}: {actual!r} != {expected!r}")
+    print("PASS MODEM_REVIEW " + what)
+modem, ipa, rpmpd = map(node, ("mpss", "ipa", "rpmpd"))
+for p in (modem, ipa):
+    check(fdt(p, "status"), ["disabled"], p + " disabled")
+check(fdt(modem, "compatible"), ["qcom,msm8953-mss-pil"], "modem identity")
+check(fdt(ipa, "compatible"), ["qcom,ipa-lite-v2.6"], "IPA identity")
+check(nums(rpmpd, "#power-domain-cells"), [1], "RPM domain cells")
+check(fdt(modem, "power-domain-names"), ["cx", "mx"], "modem domain names")
+ph = nums(rpmpd, "phandle")
+check(len(ph), 1, "RPM domain phandle")
+check(nums(modem, "power-domains"), ph + [0] + ph + [3], "inherited modem domains")
+check(nums(ipa, "modem-remoteproc"), nums(modem, "phandle"), "IPA modem link")
+check(fdt(ipa, "interrupt-names"), ["ipa", "dma"], "IPA IRQ names")
+check(fdt(ipa, "interconnect-names"), ["ipa-mem", "ipa-imem", "cpu-cfg"], "IPA interconnect names")
+check(nums(ipa, "reg"), [0x7900000, 0x47000], "inherited IPA registers")
+check("mss-supply" in subprocess.check_output(["fdtget", "-p", dtb, modem], text=True).split(),
+      False, "no guessed MSS supply")
+src = Path("drivers/remoteproc/qcom_q6v5_mss.c").read_text()
+desc = src.split("static const struct rproc_hexagon_res msm8953_mss = {",1)[1].split("\n};",1)[0]
+domains = desc.split(".proxy_pd_names = (char*[]) {",1)[1].split("}",1)[0]
+check(re.findall(r'"([^"]+)"', domains), ["cx", "mx"], "pinned driver domain names")
+active = desc.split(".active_supply =",1)[1].split(".proxy_clk_names",1)[0]
+check(re.findall(r'\.supply = "([^"]+)"', active), ["mss"], "pinned driver active supply")
+check("desc->active_supply" in src and "devm_regulator_get(dev, reg_res[i].supply)" in src,
+      True, "driver consumes supply separately")
+src = Path("drivers/net/ipa2-lite/ipa.c").read_text()
+for token in ('"qcom,ipa-lite-v2.6"', 'of_parse_phandle(ipa->dev->of_node, "modem-remoteproc", 0)',
+              'rproc_get_by_phandle(np->phandle)', 'devm_platform_ioremap_resource(pdev, 0)',
+              'devm_clk_get_enabled(dev, NULL)', 'of_irq_get_byname(dev->of_node, "dma")'):
+    check(token in src, True, "IPA driver " + token)
+root = Path("Documentation/devicetree/bindings")
+p = root / "remoteproc/qcom,msm8916-mss-pil.yaml"
+text = p.read_text()
+def replace(old, new):
+    global text
+    if text.count(old) != 1:
+        raise SystemExit("FAIL modem binding source changed")
+    text = text.replace(old, new)
+# Only MSM8953's domain cardinality changes; don't alter other SoCs.
+replace("""          minItems: 3
+        power-domain-names:
+          minItems: 3
+""", """          minItems: 2
+          maxItems: 2
+        power-domain-names:
+          minItems: 2
+          maxItems: 2
+""")
+replace("""      - description: MSS proxy power domain (control handed over after startup)
+                     (only valid for qcom,msm8953-mss-pil)
+""", "")
+replace("""      - const: mss # only valid for qcom,msm8953-mss-pil
+""", "")
+# The driver uses mss-supply separately, but the disabled review node
+# deliberately has no board-specific regulator. Require it for active MSS.
+replace("""    else:
+      properties:
+        mss-supply: false
+
+  # Fallbacks""", """    else:
+      if:
+        properties:
+          compatible:
+            const: qcom,msm8953-mss-pil
+      then:
+        if:
+          properties:
+            status:
+              const: disabled
+          required:
+            - status
+        else:
+          required:
+            - mss-supply
+      else:
+        properties:
+          mss-supply: false
+
+  # Fallbacks""")
+p.write_text(text)
+# Narrow local binding for the inherited disabled IPA2 Lite node only.
+# No driver enablement, firmware, physical connectivity or routing claims.
+p = root / "net/qcom,ipa-lite-v2.6-review.yaml"
+if p.exists():
+    raise SystemExit("FAIL unexpected existing IPA review schema")
+p.write_text("""# SPDX-License-Identifier: GPL-2.0-only
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/qcom,ipa-lite-v2.6-review.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm IPA2 Lite v2.6 (TinyHome compile review only)
+
+description: |
+  Narrow local schema for the inherited disabled modem-related IPA node.
+  The pinned driver parses modem-remoteproc as a phandle. Other resource
+  shapes describe the inherited SoC source, not a verified tablet layout.
+
+properties:
+  compatible:
+    const: qcom,ipa-lite-v2.6
+  status:
+    const: disabled
+  reg:
+    maxItems: 1
+  clocks:
+    maxItems: 1
+  interrupts:
+    items:
+      - description: IPA interrupt
+      - description: DMA interrupt
+  interrupt-names:
+    items:
+      - const: ipa
+      - const: dma
+  interconnects:
+    maxItems: 3
+  interconnect-names:
+    items:
+      - const: ipa-mem
+      - const: ipa-imem
+      - const: cpu-cfg
+  iommus:
+    maxItems: 1
+  modem-remoteproc:
+    description: Phandle to the modem remote processor
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+required:
+  - compatible
+  - status
+  - reg
+  - clocks
+  - interrupts
+  - interrupt-names
+  - interconnects
+  - interconnect-names
+  - iommus
+  - modem-remoteproc
+
+additionalProperties: false
+""")
+PYMODEM
+git diff --check
+printf '%s\n' Documentation/devicetree/bindings/net/qcom,ipa-lite-v2.6-review.yaml >> "$work/schema-files"
+dt-mk-schema -j @"$work/schema-files" > "$work/modem-review-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/modem-review-schema.json"
+modem_rc=0
+dt-validate -s "$work/modem-review-schema.json" "$dtb" > "$work/modem-review-validation.log" 2>&1 || modem_rc=$?
+cat "$work/modem-review-validation.log"
+test "$modem_rc" -eq 0
+test "$modem_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/analog-reg-validation.log" "$work/modem-review-validation.log" <<'PYMODEMGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s,n in before.items() if s.startswith((
+    "remoteproc@4080000 (qcom,msm8953-mss-pil): power-domain-names:",
+    "remoteproc@4080000 (qcom,msm8953-mss-pil): power-domains:",
+    "ipa@7900000 (qcom,ipa-lite-v2.6): modem-remoteproc:"))})
+if sum(expected.values()) != 3 or before - after != expected or after - before:
+    raise SystemExit(f"FAIL modem schema delta: removed={before-after} added={after-before}")
+print(f"TINYHOME_01319_MODEM_REVIEW_PASS before={sum(before.values())} after={sum(after.values())} removed=3 added=0 (modem and IPA disabled; no MSS supply guessed)")
+PYMODEMGATE
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
