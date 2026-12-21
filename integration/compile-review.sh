@@ -27,6 +27,14 @@ required=(PINCTRL_MSM8953 REGULATOR_QCOM_SMD_RPM USB_DWC3 USB_DWC3_QCOM PHY_QCOM
 # No Device Tree trip, cooling map, voltage, or hardware status is changed.
 thermal_required=(CPU_FREQ CPUFREQ_DT ARM_QCOM_CPUFREQ_NVMEM NVMEM NVMEM_QCOM_QFPROM QCOM_CPR4PD QCOM_RPMPD QCOM_CLK_APCS_MSM8953 MSM_GCC_8953 INTERCONNECT INTERCONNECT_QCOM INTERCONNECT_QCOM_MSM8953 INTERCONNECT_CLK THERMAL_OF CPU_THERMAL CPU_FREQ_THERMAL THERMAL_DEFAULT_GOV_STEP_WISE THERMAL_GOV_STEP_WISE)
 required+=("${thermal_required[@]}")
+# 0.13.11: compile the WCNSS remoteproc, mailbox, shared-memory and WLAN
+# chain. Pinned Kconfig dependencies; no firmware or radio activation.
+wlan_required=(FW_LOADER MAILBOX QCOM_APCS_IPC HWSPINLOCK HWSPINLOCK_QCOM QCOM_SMEM QCOM_SMEM_STATE RPMSG RPMSG_QCOM_SMD QCOM_SMP2P QCOM_SMSM REMOTEPROC QCOM_WCNSS_PIL QCOM_MDT_LOADER QCOM_PIL_INFO QCOM_RPROC_COMMON QCOM_PAS QCOM_WCNSS_CTRL WCN36XX CFG80211 MAC80211 WLAN WLAN_VENDOR_ATH QCOM_SCM QCOM_SMD_RPM)
+for symbol in "${wlan_required[@]}"; do
+    if [[ " ${required[*]} " != *" $symbol "* ]]; then
+        required+=("$symbol")
+    fi
+done
 for symbol in ARCH_QCOM GPIOLIB PINCTRL_MSM QCOM_SMD_RPM USB_GADGET USB_ROLE_SWITCH USB_DWC3_DUAL_ROLE MMC MMC_SDHCI MMC_SDHCI_PLTFM THERMAL SPMI MFD_SPMI_PMIC I2C EXTCON REGULATOR POWER_SUPPLY WLAN WLAN_VENDOR_ATH CFG80211 MAC80211 RPMSG RPMSG_QCOM_SMD QCOM_SMEM REMOTEPROC INPUT INPUT_TOUCHSCREEN USB TYPEC TYPEC_TCPM DRM IOMMU_SUPPORT QCOM_SCM PM PM_OPP MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL PSI NET_NS SECCOMP SECCOMP_FILTER OVERLAY_FS "${required[@]}"; do
     scripts/config --enable "$symbol"
 done
@@ -49,6 +57,12 @@ for symbol in "${thermal_required[@]}"; do
     echo "PASS THERMAL_CHAIN_BUILTIN $symbol"
 done
 echo "TINYHOME_01310_THERMAL_CONFIG_PASS count=${#thermal_required[@]} (compile candidates only)"
+
+for symbol in "${wlan_required[@]}"; do
+    grep -Fxq "CONFIG_$symbol=y" .config
+    echo "PASS WLAN_CHAIN_BUILTIN $symbol"
+done
+echo "TINYHOME_01311_WLAN_CONFIG_PASS count=${#wlan_required[@]} (compile candidates only)"
 
 # Stage a device-tree draft in the temporary kernel tree, not the user device.
 target=msm8953-lenovo-tb-x704f-review
@@ -442,6 +456,62 @@ if sum(expected.values()) != 7 or removed != expected or added:
     raise SystemExit(f"FAIL APCS schema delta: removed={removed} added={added}")
 print(f"TINYHOME_0139_APCS_PASS before={sum(before.values())} after={sum(after.values())} removed=7 added=0 (unchanged DTB)")
 PYAPCSGATE
+# 0.13.11: check final compiled WCNSS topology against the pinned SoC
+# source. Keep remoteproc disabled and leave IRIS identity/firmware unknown.
+python3 - "$dtb" <<'PYWLAN'
+import subprocess
+import sys
+
+dtb = sys.argv[1]
+def read(path, prop, kind):
+    return subprocess.check_output(
+        ["fdtget", "-t", kind, dtb, path, prop], text=True).split()
+def node(label):
+    return read("/__symbols__", label, "s")[0]
+def nums(path, prop):
+    return [int(value) for value in read(path, prop, "u")]
+def ph(label):
+    return nums(node(label), "phandle")
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL WLAN {what}: {actual!r} != {expected!r}")
+    print("PASS WLAN " + what)
+
+wcnss = node("wcnss")
+edge = wcnss + "/smd-edge"
+ctrl = node("wcnss_ctrl")
+wifi = node("wcnss_wifi")
+check(read(wcnss, "status", "s"), ["disabled"], "remoteproc disabled")
+check(read(wcnss, "compatible", "s"),
+      ["qcom,pronto-v3-pil", "qcom,pronto"], "remoteproc compatible")
+check(nums(wcnss, "memory-region"), ph("wcnss_fw_mem"), "firmware reservation")
+check(read(wcnss, "interrupt-names", "s"),
+      ["wdog", "fatal", "ready", "handover", "stop-ack"], "remoteproc IRQ names")
+check(nums(wcnss, "interrupts-extended"),
+      ph("intc") + [0, 149, 1] +
+      [cell for i in range(4) for cell in ph("smp2p_wcnss_in") + [i, 1]],
+      "remoteproc IRQ providers")
+check(nums(wcnss, "power-domains"), ph("rpmpd") + [0] + ph("rpmpd") + [3],
+      "CX/MX power domains")
+check(read(wcnss, "power-domain-names", "s"), ["cx", "mx"], "power domain names")
+check(nums(wcnss, "qcom,smem-states"), ph("smp2p_wcnss_out") + [0], "stop state")
+check(read(wcnss, "qcom,smem-state-names", "s"), ["stop"], "stop state name")
+check(nums(edge, "mboxes"), ph("apcs") + [17], "APCS mailbox")
+check(nums(edge, "qcom,smd-edge"), [6], "SMD edge")
+check(nums(edge, "qcom,remote-pid"), [4], "SMD remote PID")
+check(ctrl, edge + "/wcnss", "control hierarchy")
+check(read(ctrl, "qcom,smd-channels", "s"), ["WCNSS_CTRL"], "control channel")
+check(nums(ctrl, "qcom,mmio"), ph("wcnss"), "control MMIO")
+check(wifi, ctrl + "/wifi", "WLAN hierarchy")
+check(nums(wifi, "interrupts"), [0, 145, 4, 0, 146, 4], "WLAN IRQs")
+check(read(wifi, "interrupt-names", "s"), ["tx", "rx"], "WLAN IRQ names")
+check(nums(wifi, "qcom,smem-states"), ph("apps_smsm") + [10] + ph("apps_smsm") + [9],
+      "WLAN shared states")
+check(read(wifi, "qcom,smem-state-names", "s"),
+      ["tx-enable", "tx-rings-empty"], "WLAN shared state names")
+print("TINYHOME_01311_WLAN_DTB_PASS (disabled, no firmware selection)")
+PYWLAN
+python3 "$root/integration/verify-review-dtb.py" "$dtb"
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
