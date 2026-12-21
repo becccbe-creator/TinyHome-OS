@@ -1,0 +1,26 @@
+name: TinyHome 0.13.3 - ARM64 package cycle
+on:
+  push:
+    branches:
+      - hardware-integration
+    paths:
+      - 'admin/**'
+      - '.github/workflows/admin-package-test.yml'
+permissions:
+  contents: read
+jobs:
+  package-cycle:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Confirm native ARM64 and Docker
+        run: |
+          test "$(uname -m)" = aarch64
+          docker version
+      - name: Build disposable package test image
+        run: docker build --no-cache --progress=plain -f admin/Dockerfile.package-test -t tinyhome-package-test:ci .
+      - name: Verify package state offline
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges tinyhome-package-test:ci
