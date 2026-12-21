@@ -147,6 +147,21 @@ replace_once("Documentation/devicetree/bindings/regulator/qcom,smd-rpm-regulator
 replace_once("Documentation/devicetree/bindings/opp/opp-v2-kryo-cpu.yaml",
              "      opp-peak-kBps: true\n",
              "      opp-peak-kBps: true\n\n      opp-avg-kBps: true\n\n      opp-suspend: true\n")
+# 0.13.6: the pinned msm8953.dtsi links GCC to rpmpd MSM8953_VDDCX.
+# The platform bus attaches the device's PM domain before driver probe
+# (drivers/base/platform.c). Describe this existing single supply domain;
+# do not edit the DTS or require a domain on other SoC variants.
+replace_once("Documentation/devicetree/bindings/clock/qcom,gcc-msm8953.yaml",
+             "allOf:\n  - $ref: qcom,gcc.yaml#\n",
+             "allOf:\n  - $ref: qcom,gcc.yaml#\n"
+             "  - if:\n"
+             "      properties:\n"
+             "        compatible:\n"
+             "          const: qcom,gcc-msm8953\n"
+             "    then:\n"
+             "      properties:\n"
+             "        power-domains:\n"
+             "          maxItems: 1\n")
 PYBIND
 git diff --check
 dt-mk-schema -j @"$work/schema-files" > "$work/proposed-schema.json"
@@ -175,6 +190,22 @@ if len(stock) != 11 or proposed:
     raise SystemExit(f"FAIL OPP diagnostic gate: stock={len(stock)} proposed={len(proposed)}")
 print("TINYHOME_0135_OPP_BINDING_PASS stock=11 proposed=0 (unchanged review DTB)")
 PYOPP
+# Require the one GCC power-domain diagnostic observed in build 8 to vanish.
+# The global comparator above also refuses any new primary diagnostic.
+python3 - "$work/validation.log" "$work/proposed-validation.log" <<'PYGCC'
+from pathlib import Path
+import sys
+
+def gcc_errors(path):
+    return [line for line in Path(path).read_text().splitlines()
+            if ".dtb: clock-controller@1800000 (qcom,gcc-msm8953):" in line
+            and "'power-domains' was unexpected" in line]
+
+stock, proposed = map(gcc_errors, sys.argv[1:])
+if len(stock) != 1 or proposed:
+    raise SystemExit(f"FAIL GCC diagnostic gate: stock={len(stock)} proposed={len(proposed)}")
+print("TINYHOME_0136_GCC_BINDING_PASS stock=1 proposed=0 (unchanged review DTB)")
+PYGCC
 echo 'TINYHOME_013_BINDING_REVIEW_PASS — local schema proposal only'
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
