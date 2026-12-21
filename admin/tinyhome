@@ -1,0 +1,45 @@
+#!/bin/sh
+# TinyHome 0.13.2 planning-only prototype. No privileged operations.
+set -eu
+usage() {
+    printf '%s\n' 'tinyhome status | tinyhome plan update | tinyhome plan install network-tools|ssh|gui|drivers | tinyhome plan upgrade|kernel-update|backup|rollback'
+}
+blocked() {
+    printf 'BLOCKED: %s\n' "$1" >&2
+    exit 3
+}
+if [ "$#" -eq 1 ] && [ "$1" = status ]; then
+    printf '%s\n' 'TinyHome administration: planning-only'
+    printf 'Kernel: %s\n' "$(uname -r)"
+    if command -v apk >/dev/null 2>&1; then
+        printf '%s\n' 'Package manager: apk detected'
+    else
+        printf '%s\n' 'Package manager: apk not detected'
+    fi
+    exit 0
+fi
+if [ "$#" -lt 2 ] || [ "$1" != plan ]; then
+    usage >&2
+    exit 2
+fi
+case "$2" in
+    update)
+        [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+        printf '%s\n' 'PLAN ONLY: apk update'
+        ;;
+    install)
+        [ "$#" -eq 3 ] || { usage >&2; exit 2; }
+        case "$3" in
+            network-tools) printf '%s\n' 'PLAN ONLY: apk add ca-certificates iproute2' ;;
+            ssh) printf '%s\n' 'PLAN ONLY: apk add openssh' 'SSH service activation requires separate configuration and review.' ;;
+            gui) blocked 'Display and touch drivers, compositor and package dependencies are unverified.' ;;
+            drivers) blocked 'Board-specific driver packages and recovery are unverified.' ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        ;;
+    upgrade|kernel-update|backup|rollback)
+        [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+        blocked 'Verified recovery and update mechanism required; no system changes performed.'
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
