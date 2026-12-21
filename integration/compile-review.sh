@@ -470,6 +470,80 @@ if sum(expected.values()) != 7 or removed != expected or added:
     raise SystemExit(f"FAIL APCS schema delta: removed={removed} added={added}")
 print(f"TINYHOME_0139_APCS_PASS before={sum(before.values())} after={sum(after.values())} removed=7 added=0 (unchanged DTB)")
 PYAPCSGATE
+# 0.13.13: address the remaining APCS naming diagnostic from qcom-soc.yaml.
+# Follow its SoC-IP naming convention, retaining the pinned driver's exact
+# legacy compatible as fallback. No driver, register, clock or power changes.
+cp "$dtb" "$work/pre-apcs-name.dtb"
+apcs_node="$(fdtget -t s "$dtb" /__symbols__ apcscc)"
+test "$(fdtget -t s "$dtb" "$apcs_node" compatible)" = "qcom,apcs-cc-msm8953"
+python3 - <<'PYAPCSNAME'
+from pathlib import Path
+def replace_once(path, old, new):
+    p = Path(path)
+    text = p.read_text()
+    if text.count(old) != 1:
+        raise SystemExit("FAIL unexpected APCS naming source: " + path)
+    p.write_text(text.replace(old, new))
+# The legacy spelling is the actual OF driver match in the pinned kernel.
+driver = Path("drivers/clk/qcom/apcs-msm8953.c").read_text()
+if driver.count('{ .compatible = "qcom,apcs-cc-msm8953", },') != 1:
+    raise SystemExit("FAIL unexpected APCS driver match")
+replace_once("Documentation/devicetree/bindings/clock/qcom,apcs-msm8953.yaml",
+             "  compatible:\n    enum:\n      - qcom,apcs-cc-msm8953\n",
+             "  compatible:\n    oneOf:\n"
+             "      - const: qcom,apcs-cc-msm8953\n"
+             "      - items:\n"
+             "          - const: qcom,msm8953-apcs-cc\n"
+             "          - const: qcom,apcs-cc-msm8953\n")
+replace_once("arch/arm64/boot/dts/qcom/msm8953.dtsi",
+             'compatible = "qcom,apcs-cc-msm8953";',
+             'compatible = "qcom,msm8953-apcs-cc", "qcom,apcs-cc-msm8953";')
+PYAPCSNAME
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+test "$(fdtget -t s "$dtb" /__symbols__ apcscc)" = "$apcs_node"
+test "$(fdtget -t s "$dtb" "$apcs_node" compatible)" = "qcom,msm8953-apcs-cc qcom,apcs-cc-msm8953"
+dtc -q -I dtb -O dts "$work/pre-apcs-name.dtb" > "$work/pre-apcs-name.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-apcs-name.dts"
+python3 - "$work/pre-apcs-name.dts" "$work/post-apcs-name.dts" <<'PYAPCSNAMEDTB'
+from pathlib import Path
+import sys
+a, b = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+if len(a) != len(b):
+    raise SystemExit("FAIL APCS naming changed DTB line count")
+changes = [(x.strip(), y.strip()) for x, y in zip(a, b) if x != y]
+old = 'compatible = "qcom,apcs-cc-msm8953";'
+new = 'compatible = "qcom,msm8953-apcs-cc", "qcom,apcs-cc-msm8953";'
+alternate = r'compatible = "qcom,msm8953-apcs-cc\0qcom,apcs-cc-msm8953";'
+if changes not in ([(old, new)], [(old, alternate)]):
+    raise SystemExit(f"FAIL unexpected APCS naming DTB delta: {changes[:10]}")
+print("PASS APCS naming only; existing fallback and all resources preserved")
+PYAPCSNAMEDTB
+dt-mk-schema -j @"$work/schema-files" > "$work/apcs-name-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/apcs-name-schema.json"
+apcs_name_rc=0
+dt-validate -s "$work/apcs-name-schema.json" "$dtb" > "$work/apcs-name-validation.log" 2>&1 || apcs_name_rc=$?
+cat "$work/apcs-name-validation.log"
+test "$apcs_name_rc" -eq 0
+python3 - "$work/apcs-validation.log" "$work/apcs-name-validation.log" <<'PYAPCSNAMEGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith("clock-controller@b011050 (qcom,apcs-cc-msm8953): compatible:")
+    and "does not contain items matching the given schema" in s})
+removed, added = before - after, after - before
+if sum(expected.values()) != 1 or removed != expected or added:
+    raise SystemExit(f"FAIL APCS naming delta: removed={removed} added={added}")
+print(f"TINYHOME_01313_APCS_NAME_PASS before={sum(before.values())} after={sum(after.values())} removed=1 added=0 (legacy fallback)")
+PYAPCSNAMEGATE
 # 0.13.11: check final compiled WCNSS topology against the pinned SoC
 # source. Keep remoteproc disabled and leave IRIS identity/firmware unknown.
 python3 - "$dtb" <<'PYWLAN'
