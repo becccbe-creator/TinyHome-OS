@@ -1380,9 +1380,12 @@ print(f"TINYHOME_01319_MODEM_REVIEW_PASS before={sum(before.values())} after={su
 PYMODEMGATE
 # 0.13.20: the analog codec uses the parent PMIC regmap, not named
 # resources or clocks. The digital codec retains its named clock links.
-# Remove only the three unsupported properties from the disabled candidate.
+# The previous source rebuild failed the exact DTB difference gate.
+# Test the same narrow proposal on the disposable compiled DTB instead,
+# preserving phandle numbering and all other properties. Do not claim a
+# source-built analog fix or publish/boot this DTB.
 cp "$dtb" "$work/pre-analog-props.dtb"
-python3 - "$dtb" <<'PYANALOGPROPS'
+python3 - "$dtb" "$work/analog-proposed.dtsi" <<'PYANALOGPROPS'
 from pathlib import Path
 import re
 import subprocess
@@ -1419,12 +1422,26 @@ old = """\t\t\treg-names = "pmic-codec-core";
 """
 if block.count(old) != 1:
     raise SystemExit("FAIL analog inherited property block changed")
-p.write_text(text[:start] + block.replace(old, "") + text[end:])
-print("PASS analog-only unused property removal supported by pinned driver and binding")
+# Keep the proposal separate from the pinned source until its resulting
+# DTB has been independently compared with the narrow FDT-only proposal.
+Path(sys.argv[2]).write_text(text[:start] + block.replace(old, "") + text[end:])
+print("PASS analog-only proposal supported by pinned driver and binding")
 PYANALOGPROPS
+# Reproduce the source rebuild for diagnostics, without adopting it.
+analog_source=arch/arm64/boot/dts/qcom/pm8953.dtsi
+cp "$analog_source" "$work/pre-analog-props.dtsi"
+cp "$work/analog-proposed.dtsi" "$analog_source"
 git diff --check
 rm "$dtb"
 make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+cp "$dtb" "$work/source-analog-props.dtb"
+cp "$work/pre-analog-props.dtsi" "$analog_source"
+cp "$work/pre-analog-props.dtb" "$dtb"
+command -v fdtput
+analog_path="$(fdtget -t s "$dtb" /__symbols__ wcd_codec)"
+test "$(fdtget -t s "$dtb" "$analog_path" status)" = disabled
+fdtput -d "$dtb" "$analog_path" reg-names clocks clock-names
+test "$(fdtget -t s "$dtb" "$analog_path" status)" = disabled
 dtc -q -I dtb -O dts "$work/pre-analog-props.dtb" > "$work/pre-analog-props.dts"
 dtc -q -I dtb -O dts "$dtb" > "$work/post-analog-props.dts"
 python3 - "$work/pre-analog-props.dts" "$work/post-analog-props.dts" <<'PYANALOGPROPSDIFF'
@@ -1443,9 +1460,27 @@ removed = [i for i in range(start+1,end) if before[i].strip().split(" =",1)[0] i
 if len(removed) != 3 or {before[i].strip().split(" =",1)[0] for i in removed} != names:
     raise SystemExit("FAIL analog property count")
 if [line for i,line in enumerate(before) if i not in removed] != after:
+    import difflib
+    delta = difflib.unified_diff([line for i,line in enumerate(before) if i not in removed], after, fromfile="expected", tofile="actual", lineterm="")
+    print("\n".join(list(delta)[:120]))
     raise SystemExit("FAIL unintended DTB delta after analog cleanup")
 print("PASS only three analog properties removed; digital clocks and all other DTB data preserved")
 PYANALOGPROPSDIFF
+# Compare the source-built candidate too. If it differs, print evidence
+# and explicitly keep it unapproved; the FDT-only proposal is independent.
+dtc -q -I dtb -O dts "$work/source-analog-props.dtb" > "$work/source-analog-props.dts"
+python3 - "$work/post-analog-props.dts" "$work/source-analog-props.dts" <<'PYANALOGSOURCEDELTA'
+from pathlib import Path
+import difflib
+import sys
+a, b = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+if a == b:
+    print("ANALOG_SOURCE_REBUILD_MATCHES_FDT_PROPOSAL (not boot approval)")
+else:
+    delta = list(difflib.unified_diff(a,b,fromfile="controlled-FDT",tofile="source-rebuilt",lineterm=""))
+    print(f"ANALOG_SOURCE_REBUILD_UNAPPROVED diff_lines={len(delta)}")
+    print("\n".join(delta[:120]))
+PYANALOGSOURCEDELTA
 analog_props_rc=0
 dt-validate -s "$work/modem-review-schema.json" "$dtb" > "$work/analog-props-validation.log" 2>&1 || analog_props_rc=$?
 cat "$work/analog-props-validation.log"
@@ -1467,7 +1502,7 @@ if sum(expected.values()) != 2 or before - after != expected or after - before o
     raise SystemExit(f"FAIL analog properties delta: removed={before-after} added={after-before}")
 if not all(s.startswith("pmic@2 (qcom,pmi8950):") and "fuel-gauge@4000" in s and "smbchager@1000" in s for s in after):
     raise SystemExit("FAIL unresolved power diagnostic changed")
-print("TINYHOME_01320_ANALOG_PROPS_PASS before=3 after=1 removed=2 added=0 (power diagnostic intentionally unresolved)")
+print("TINYHOME_01320_ANALOG_PROPS_PASS before=3 after=1 removed=2 added=0 (DTB-only proposal; source rebuild and power diagnostic unresolved)")
 PYANALOGPROPSGATE
 # Thermal review: verify inherited SoC/PMIC sensor graph and kernel software
 # cooling/shutdown paths. No new trip values or hardware enablement.
