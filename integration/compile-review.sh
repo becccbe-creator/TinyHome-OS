@@ -1478,8 +1478,8 @@ if [line for i,line in enumerate(before) if i not in removed] != after:
     raise SystemExit("FAIL unintended DTB delta after analog cleanup")
 print("PASS only three analog properties removed; digital clocks and all other DTB data preserved")
 PYANALOGPROPSDIFF
-# Compare the source-built candidate too. If it differs, print evidence
-# and explicitly keep it unapproved; the FDT-only proposal is independent.
+# Require the source-built candidate to match the narrow FDT proposal.
+# Build 25 demonstrated exact equivalence; any regression is now fatal.
 # Canonical sorting ignores serialization order, but not any values,
 # nodes, references, or reserve-map entries.
 dtc -q -s -I dtb -O dts "$dtb" > "$work/controlled-analog-sorted.dts"
@@ -1495,13 +1495,11 @@ else:
     delta = list(difflib.unified_diff(a,b,fromfile="controlled-FDT",tofile="source-rebuilt",lineterm=""))
     print(f"ANALOG_SOURCE_REBUILD_UNAPPROVED diff_lines={len(delta)}")
     print("\n".join(delta[:120]))
+    raise SystemExit("FAIL required source/FDT equivalence")
 PYANALOGSOURCEDELTA
-if cmp -s "$work/controlled-analog-sorted.dts" "$work/source-analog-props.dts"; then
-    cp "$work/source-analog-props.dtb" "$dtb"
-    echo "ANALOG_SOURCE_CANDIDATE_SELECTED (exact canonical match; compile review only)"
-else
-    echo "ANALOG_FDT_ONLY_CANDIDATE_SELECTED (source delta unresolved; compile review only)"
-fi
+cmp -s "$work/controlled-analog-sorted.dts" "$work/source-analog-props.dts"
+cp "$work/source-analog-props.dtb" "$dtb"
+echo "ANALOG_SOURCE_CANDIDATE_SELECTED (exact canonical match; compile review only)"
 analog_props_rc=0
 dt-validate -s "$work/modem-review-schema.json" "$dtb" > "$work/analog-props-validation.log" 2>&1 || analog_props_rc=$?
 cat "$work/analog-props-validation.log"
@@ -1782,8 +1780,23 @@ for idx, ahb, core, irqs, master, slave, opp, vmmc, vqmmc in (
     check("cd-gpios" in props(p), False, label + " no guessed card polarity")
 print("TINYHOME_01312_USB_STORAGE_DTB_PASS (disabled, no device I/O)")
 PYIO
+# 0.13.21: final integrity gate, after all subsystem reviews. All checks
+# must apply to the same source-built review DTB, not a fallback or stale file.
+cmp -s "$work/source-analog-props.dtb" "$dtb"
+test "$thermal_sha" = "$(sha256sum "$dtb")"
+for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5 mpss ipa wcd_codec; do
+    node="$(fdtget -t s "$dtb" /__symbols__ "$symbol")"
+    test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+    echo "PASS FINAL_REVIEW_NODE_DISABLED $symbol"
+done
+node="$(fdtget -t s "$dtb" /__symbols__ i2c_5)"
+test "$(fdtget -t s "$dtb" "$node/typec@22" status)" = disabled
+echo 'PASS FINAL_REVIEW_NODE_DISABLED Type-C candidate'
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
 test -s arch/arm64/boot/Image
+cmp -s "$work/source-analog-props.dtb" "$dtb"
+test "$thermal_sha" = "$(sha256sum "$dtb")"
+echo 'TINYHOME_01321_FINAL_REVIEW_PASS (source DTB unchanged; one unresolved power diagnostic; no boot or runtime approval)'
 echo 'TINYHOME_013_COMPILE_PASS — NOT a bootable tablet release'
