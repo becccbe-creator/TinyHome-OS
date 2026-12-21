@@ -1,0 +1,27 @@
+name: Offline configuration backup test
+on:
+  push:
+    branches: [hardware-integration]
+    paths:
+      - 'admin/backup.py'
+      - 'admin/test-backup.py'
+      - 'admin/backup-README.md'
+      - '.github/workflows/admin-backup-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backup-test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Confirm native ARM64 and Python
+        run: |
+          uname -m
+          test "$(uname -m)" = aarch64
+          python3 --version
+      - name: Test offline configuration backup
+        run: python3 admin/test-backup.py
