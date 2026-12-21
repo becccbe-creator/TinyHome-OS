@@ -35,6 +35,14 @@ for symbol in "${wlan_required[@]}"; do
         required+=("$symbol")
     fi
 done
+# 0.13.12: gate USB host/device, mass-storage and MMC block candidates.
+# This is a disposable compile config; no role selection, power or I/O.
+storage_required=(USB USB_GADGET USB_DWC3 USB_DWC3_QCOM USB_DWC3_DUAL_ROLE USB_ROLE_SWITCH USB_XHCI_HCD USB_XHCI_PLATFORM PHY_QCOM_QUSB2 GENERIC_PHY TYPEC TYPEC_TCPM TYPEC_FUSB302 I2C I2C_QUP DMADEVICES QCOM_BAM_DMA EXTCON POWER_SUPPLY SCSI BLK_DEV_SD USB_STORAGE USB_UAS MMC MMC_BLOCK MMC_SDHCI MMC_SDHCI_PLTFM MMC_SDHCI_MSM MMC_CQHCI)
+for symbol in "${storage_required[@]}"; do
+    if [[ " ${required[*]} " != *" $symbol "* ]]; then
+        required+=("$symbol")
+    fi
+done
 for symbol in ARCH_QCOM GPIOLIB PINCTRL_MSM QCOM_SMD_RPM USB_GADGET USB_ROLE_SWITCH USB_DWC3_DUAL_ROLE MMC MMC_SDHCI MMC_SDHCI_PLTFM THERMAL SPMI MFD_SPMI_PMIC I2C EXTCON REGULATOR POWER_SUPPLY WLAN WLAN_VENDOR_ATH CFG80211 MAC80211 RPMSG RPMSG_QCOM_SMD QCOM_SMEM REMOTEPROC INPUT INPUT_TOUCHSCREEN USB TYPEC TYPEC_TCPM DRM IOMMU_SUPPORT QCOM_SCM PM PM_OPP MEMCG CPUSETS CGROUP_SCHED CGROUP_CPUACCT CGROUP_BPF BPF_SYSCALL PSI NET_NS SECCOMP SECCOMP_FILTER OVERLAY_FS "${required[@]}"; do
     scripts/config --enable "$symbol"
 done
@@ -63,6 +71,12 @@ for symbol in "${wlan_required[@]}"; do
     echo "PASS WLAN_CHAIN_BUILTIN $symbol"
 done
 echo "TINYHOME_01311_WLAN_CONFIG_PASS count=${#wlan_required[@]} (compile candidates only)"
+
+for symbol in "${storage_required[@]}"; do
+    grep -Fxq "CONFIG_$symbol=y" .config
+    echo "PASS USB_STORAGE_CHAIN_BUILTIN $symbol"
+done
+echo "TINYHOME_01312_USB_STORAGE_CONFIG_PASS count=${#storage_required[@]} (compile candidates only)"
 
 # Stage a device-tree draft in the temporary kernel tree, not the user device.
 target=msm8953-lenovo-tb-x704f-review
@@ -512,6 +526,81 @@ check(read(wifi, "qcom,smem-state-names", "s"),
 print("TINYHOME_01311_WLAN_DTB_PASS (disabled, no firmware selection)")
 PYWLAN
 python3 "$root/integration/verify-review-dtb.py" "$dtb"
+# 0.13.12: verify final DTB USB/SDHC clocks, reset, IRQs, power and OPP
+# links against pinned msm8953.dtsi and its clock/interconnect headers.
+# No controller is enabled; no connector wiring or card polarity invented.
+python3 - "$dtb" <<'PYIO'
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(*args):
+    return subprocess.check_output(["fdtget", *args], text=True).split()
+def strings(path, prop):
+    return fdt("-t", "s", dtb, path, prop)
+def nums(path, prop):
+    return list(map(int, fdt("-t", "u", dtb, path, prop)))
+def node(label):
+    return strings("/__symbols__", label)[0]
+def ph(label):
+    return nums(node(label), "phandle")
+def props(path):
+    return set(fdt("-p", dtb, path))
+def check(actual, expected, what):
+    if actual != expected:
+        raise SystemExit(f"FAIL USB_STORAGE {what}: {actual!r} != {expected!r}")
+    print("PASS USB_STORAGE " + what)
+def refs(label, ids):
+    return [cell for i in ids for cell in ph(label) + [i]]
+
+usb, phy = node("usb3"), node("hsusb_phy")
+for label in ("usb3", "hsusb_phy", "i2c_5", "sdhc_1", "sdhc_2",
+              "tinyhome_review_regulators"):
+    check(strings(node(label), "status"), ["disabled"], label + " disabled")
+check(nums(usb, "clocks"), refs("gcc", [163, 158, 145, 160, 159]), "USB clocks")
+check(strings(usb, "clock-names"), ["cfg_noc", "core", "iface", "sleep", "mock_utmi"], "USB clock names")
+check(nums(usb, "assigned-clocks"), refs("gcc", [159, 158]), "USB assigned clocks")
+check(nums(usb, "assigned-clock-rates"), [19200000, 80000000], "USB inherited rates")
+check(nums(usb, "interrupts"), [0, 140, 4, 0, 134, 4, 0, 136, 4, 0, 220, 4], "USB IRQs")
+check(strings(usb, "interrupt-names"), ["dwc_usb3", "pwr_event", "qusb2_phy", "ss_phy_irq"], "USB IRQ names")
+check(nums(usb, "power-domains"), ph("gcc") + [5], "USB power domain")
+check(nums(usb, "interconnects"),
+      ph("pcnoc") + [3, 3] + ph("bimc") + [6, 3] +
+      ph("bimc") + [0, 1] + ph("pcnoc") + [38, 1], "USB interconnects")
+check(strings(usb, "interconnect-names"), ["usb-ddr", "apps-usb"], "USB interconnect names")
+check(strings(usb, "maximum-speed"), ["high-speed"], "USB2 high-speed only")
+check(nums(phy, "clocks"), refs("gcc", [163, 150]), "PHY clocks")
+check(strings(phy, "clock-names"), ["cfg_ahb", "ref"], "PHY clock names")
+check(nums(phy, "resets"), ph("gcc") + [2], "PHY reset reference only")
+check(nums(phy, "qcom,tcsr-syscon"), ph("tcsr_phy_clk_scheme_sel"), "PHY syscon")
+tc = node("i2c_5") + "/typec@22"
+check(strings(tc, "status"), ["disabled"], "Type-C candidate disabled")
+check(strings(tc, "compatible"), ["fairchild,fusb302"], "Type-C candidate identity")
+check(nums(tc, "reg"), [0x22], "Type-C address")
+check(props(tc) & {"interrupts", "interrupts-extended", "vbus-supply"}, set(), "no guessed Type-C wiring")
+check("remote-endpoint" in props(node("usb_dwc3_hs")), False, "role endpoint unconnected")
+check("dr_mode" in props(usb), False, "no forced USB role")
+
+for idx, ahb, core, irqs, master, slave, opp, vmmc, vqmmc in (
+    (1, 152, 153, [123, 138], 5, 34, "sdhc1_opp_table", "review_l8", "review_l5"),
+    (2, 155, 156, [125, 221], 6, 35, "sdhc2_opp_table", "review_l11", "review_l12"),
+):
+    label = "sdhc_" + str(idx)
+    p = node(label)
+    check(nums(p, "clocks"), refs("gcc", [ahb, core]) + ph("rpmcc") + [0], label + " clocks")
+    check(strings(p, "clock-names"), ["iface", "core", "xo"], label + " clock names")
+    check(nums(p, "interrupts"), [0, irqs[0], 4, 0, irqs[1], 4], label + " IRQs")
+    check(strings(p, "interrupt-names"), ["hc_irq", "pwr_irq"], label + " IRQ names")
+    check(nums(p, "power-domains"), ph("rpmpd") + [0], label + " power domain")
+    check(nums(p, "operating-points-v2"), ph(opp), label + " OPP link")
+    check(nums(p, "interconnects"),
+          ph("pcnoc") + [master, 3] + ph("bimc") + [6, 3] +
+          ph("bimc") + [0, 1] + ph("pcnoc") + [slave, 1], label + " interconnects")
+    check(strings(p, "interconnect-names"), ["sdhc-ddr", "cpu-sdhc"], label + " interconnect names")
+    check(nums(p, "vmmc-supply") + nums(p, "vqmmc-supply"),
+          ph(vmmc) + ph(vqmmc), label + " review supply references")
+    check("cd-gpios" in props(p), False, label + " no guessed card polarity")
+print("TINYHOME_01312_USB_STORAGE_DTB_PASS (disabled, no device I/O)")
+PYIO
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
