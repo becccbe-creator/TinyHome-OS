@@ -611,6 +611,115 @@ if sum(expected.values()) != 1 or removed != expected or added:
     raise SystemExit(f"FAIL CAMSS schema delta: removed={removed} added={added}")
 print(f"TINYHOME_01314_CAMSS_PASS before={sum(before.values())} after={sum(after.values())} removed=1 added=0 (unchanged DTB, disabled)")
 PYCAMSSGATE
+# 0.13.15: fix the two digital codec clock-name ordering diagnostics.
+# Reorder complete clock/name pairs to agree with the existing binding.
+# The pinned driver uses named lookups. Preserve all providers, arguments,
+# inherited status and clock rates; no audio hardware activation.
+cp "$dtb" "$work/pre-codec-clock.dtb"
+codec_node="$(fdtget -t s "$dtb" /__symbols__ lpass_codec)"
+test "$(fdtget -t s "$dtb" "$codec_node" clock-names)" = "mclk ahbix-clk"
+python3 - <<'PYCODECCLOCK'
+from pathlib import Path
+src = Path("sound/soc/codecs/msm8916-wcd-digital.c").read_text()
+for name in ("ahbix-clk", "mclk"):
+    if f'devm_clk_get(dev, "{name}")' not in src:
+        raise SystemExit("FAIL codec source named clock lookup changed")
+binding = Path("Documentation/devicetree/bindings/sound/qcom,msm8916-wcd-digital-codec.yaml").read_text()
+if "  clock-names:\n    items:\n      - const: ahbix-clk\n      - const: mclk\n" not in binding:
+    raise SystemExit("FAIL codec binding order changed")
+p = Path("arch/arm64/boot/dts/qcom/msm8953.dtsi")
+text = p.read_text()
+start = text.index("lpass_codec: codec@c0f0000 {")
+end = text.index("\n\t\t};", start)
+node = text[start:end]
+old = """clocks = <&q6afecc LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+\t\t\t\t\t   LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+\t\t\t\t <&xo_board>;
+\t\t\tclock-names = "mclk", "ahbix-clk";"""
+new = """clocks = <&xo_board>,
+\t\t\t\t <&q6afecc LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+\t\t\t\t\t   LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+\t\t\tclock-names = "ahbix-clk", "mclk";"""
+# Match the exact pinned source, not a global property replacement.
+if node.count(old) != 1:
+    raise SystemExit("FAIL unexpected codec clock source")
+p.write_text(text[:start] + node.replace(old, new) + text[end:])
+PYCODECCLOCK
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+test "$(fdtget -t s "$dtb" /__symbols__ lpass_codec)" = "$codec_node"
+test "$(fdtget -t s "$dtb" "$codec_node" clock-names)" = "ahbix-clk mclk"
+dtc -q -I dtb -O dts "$work/pre-codec-clock.dtb" > "$work/pre-codec-clock.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-codec-clock.dts"
+python3 - "$work/pre-codec-clock.dtb" "$dtb" "$work/pre-codec-clock.dts" "$work/post-codec-clock.dts" <<'PYCODECDTB'
+from pathlib import Path
+import subprocess
+import sys
+a, b, dsa, dsb = sys.argv[1:]
+def fdt(blob, path, prop, kind):
+    return subprocess.check_output(["fdtget", "-t", kind, blob, path, prop], text=True).split()
+def node(blob, label):
+    return fdt(blob, "/__symbols__", label, "s")[0]
+def nums(blob, path, prop):
+    return [int(x, 16) for x in fdt(blob, path, prop, "x")]
+def mapping(blob):
+    p = node(blob, "lpass_codec")
+    providers = {}
+    for label, count in (("q6afecc", 2), ("xo_board", 0)):
+        path = node(blob, label)
+        ph = nums(blob, path, "phandle")
+        cells = nums(blob, path, "#clock-cells")
+        if len(ph) != 1 or cells != [count]:
+            raise SystemExit("FAIL codec provider shape")
+        providers[ph[0]] = (label, count)
+    names = fdt(blob, p, "clock-names", "s")
+    raw = nums(blob, p, "clocks")
+    result = {}
+    i = 0
+    for name in names:
+        if i >= len(raw) or raw[i] not in providers or name in result:
+            raise SystemExit("FAIL codec clock list shape")
+        label, count = providers[raw[i]]
+        if i + count >= len(raw):
+            raise SystemExit("FAIL truncated clock arguments")
+        result[name] = (label, raw[i+1:i+1+count])
+        i += count + 1
+    if i != len(raw):
+        raise SystemExit("FAIL trailing clock cells")
+    return result
+old, new = mapping(a), mapping(b)
+if old != new or set(new) != {"mclk", "ahbix-clk"} or new["mclk"][0] != "q6afecc" or new["ahbix-clk"] != ("xo_board", []):
+    raise SystemExit(f"FAIL codec named clock mapping changed: {old!r} -> {new!r}")
+old_lines, new_lines = [Path(p).read_text().splitlines() for p in (dsa, dsb)]
+if len(old_lines) != len(new_lines):
+    raise SystemExit("FAIL codec DTB line count changed")
+changes = [(x.strip(), y.strip()) for x, y in zip(old_lines, new_lines) if x != y]
+if len(changes) != 2 or {x.split(" =",1)[0] for x,y in changes} != {"clocks", "clock-names"} or any(x.split(" =",1)[0] != y.split(" =",1)[0] for x,y in changes):
+    raise SystemExit(f"FAIL unexpected codec DTB delta: {changes[:10]}")
+print("PASS codec clock order only; named clock providers and args preserved")
+PYCODECDTB
+codec_rc=0
+dt-validate -s "$work/camss-schema.json" "$dtb" > "$work/codec-clock-validation.log" 2>&1 || codec_rc=$?
+cat "$work/codec-clock-validation.log"
+test "$codec_rc" -eq 0
+python3 - "$work/camss-validation.log" "$work/codec-clock-validation.log" <<'PYCODECGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s, n in before.items()
+    if s.startswith("codec@c0f0000 (qcom,msm8916-wcd-digital-codec): clock-names:")})
+removed, added = before - after, after - before
+if sum(expected.values()) != 2 or removed != expected or added:
+    raise SystemExit(f"FAIL codec clock schema delta: removed={removed} added={added}")
+print(f"TINYHOME_01315_CODEC_CLOCK_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (same named clock mapping)")
+PYCODECGATE
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
