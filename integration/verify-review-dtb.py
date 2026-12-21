@@ -83,4 +83,73 @@ for start,end,p in ranges:
         if cursor >= 0x86800000:
             break
 require(cursor == 0x86800000, "legacy secure range covered without overlap")
+# 0.13.1: server hardware review, pinned MSM8953 source 9e921a3c.
+# These check the existing compiled graph; they do not enable hardware or
+# establish that the board's firmware, wiring or thermal policy is safe.
+def strings(path, prop):
+    return fdt("-t", "s", dtb, path, prop).split()
+
+def disabled(label):
+    require(strings(node(label), "status") == ["disabled"], label + " remains disabled")
+
+for label in ("wcnss", "usb3", "hsusb_phy", "sdhc_1", "sdhc_2"):
+    disabled(label)
+
+# WLAN: check the remote processor, reserved memory and SMD child mapping.
+wlan = node("wcnss")
+require(strings(wlan, "compatible") == ["qcom,pronto-v3-pil", "qcom,pronto"],
+        "WLAN remoteproc compatible")
+require(cells(wlan, "memory-region") == phandle("wcnss_fw_mem"),
+        "WLAN firmware memory phandle")
+mem = node("wcnss_fw_mem")
+require((0x8e700000, 0x8ee00000, mem) in ranges and "no-map" in props(mem),
+        "WLAN reserved memory inherited range")
+ctrl = node("wcnss_ctrl")
+wifi = node("wcnss_wifi")
+require(ctrl.startswith(wlan + "/") and wifi.startswith(ctrl + "/"),
+        "WLAN RPMSG hierarchy")
+require(strings(ctrl, "qcom,smd-channels") == ["WCNSS_CTRL"] and
+        cells(ctrl, "qcom,mmio") == phandle("wcnss") and
+        strings(wifi, "compatible") == ["qcom,wcnss-wlan"],
+        "WLAN control and driver mapping")
+require("compatible" not in props(node("wcnss_iris")) and
+        "firmware-name" not in props(wlan) and "firmware-name" not in props(ctrl),
+        "WLAN board-specific radio and firmware not guessed")
+
+# USB: preserve inherited controller-to-PHY link and role-switch intent.
+usb = node("usb3")
+require(strings(usb, "compatible") == ["qcom,msm8953-dwc3", "qcom,snps-dwc3"] and
+        cells(usb, "phys") == phandle("hsusb_phy") and
+        strings(usb, "phy-names") == ["usb2-phy"], "USB controller and PHY link")
+require("usb-role-switch" in props(usb) and
+        strings(usb, "role-switch-default-mode") == ["peripheral"] and
+        "remote-endpoint" not in props(node("usb_dwc3_hs")),
+        "USB role switch remains unconnected pending board evidence")
+
+# Storage: ensure eMMC/SD aliases and controller widths match the pinned DTS.
+for label, alias, width, permanent in (("sdhc_1", "mmc0", 8, True),
+                                        ("sdhc_2", "mmc1", 4, False)):
+    p = node(label)
+    require(fdt("-t", "s", dtb, "/aliases", alias) == p, alias + " alias")
+    require(cells(p, "bus-width") == [width] and
+            ("non-removable" in props(p)) == permanent, label + " media topology")
+
+# CPU thermal zones: preserve inherited trip types, values and cooling maps.
+# Values here are regression assertions from pinned source, NOT new limits.
+for cpu, sensor in enumerate((9, 10, 11, 12, 4, 5, 6, 7)):
+    label = "cpu" + str(cpu)
+    zone = "/thermal-zones/" + label + "-thermal"
+    alert, crit = node(label + "_alert"), node(label + "_crit")
+    require(cells(zone, "thermal-sensors") == phandle("tsens0") + [sensor],
+            label + " TSENS link")
+    require(alert.startswith(zone + "/trips/") and crit.startswith(zone + "/trips/") and
+            strings(alert, "type") == ["passive"] and
+            strings(crit, "type") == ["critical"] and
+            cells(alert, "temperature") == [80000] and cells(crit, "temperature") == [100000],
+            label + " inherited thermal trips")
+    mapping = zone + "/cooling-maps/map0"
+    require(cells(mapping, "trip") == phandle(label + "_alert") and
+            cells(mapping, "cooling-device") == phandle(label) + [0xffffffff, 0xffffffff],
+            label + " inherited cooling map")
+print("TINYHOME_0131_SERVER_TOPOLOGY_PASS (static only; firmware and hardware unverified)")
 print("TINYHOME_0121_DTB_REVIEW_PASS (static checks only)")
