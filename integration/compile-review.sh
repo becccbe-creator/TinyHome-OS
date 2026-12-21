@@ -114,6 +114,7 @@ test "$base_rc" -eq 0
 # The binding proposal runs on the SAME DTB; never edit power settings,
 # compatible strings in the DTB, or disabled nodes to silence diagnostics.
 test "$schema_rc" -eq 0
+review_dtb_sha="$(sha256sum "$dtb")"
 python3 - <<'PYBIND'
 from pathlib import Path
 import re
@@ -139,6 +140,13 @@ for name in ("status", "s", "l", "supply", "l5-extra", "prefixbob"):
     assert not re.search(new, name), name
 replace_once("Documentation/devicetree/bindings/regulator/qcom,smd-rpm-regulator.yaml",
              old, new)
+# The generic OPP binding already defines and constrains these two properties
+# (including the bandwidth dependency on opp-peak-kBps). The pinned OPP
+# framework reads both. Allow them in the closed Kryo/Krait child schema.
+# Keep all frequencies, voltages, bandwidths and suspend flags unchanged.
+replace_once("Documentation/devicetree/bindings/opp/opp-v2-kryo-cpu.yaml",
+             "      opp-peak-kBps: true\n",
+             "      opp-peak-kBps: true\n\n      opp-avg-kBps: true\n\n      opp-suspend: true\n")
 PYBIND
 git diff --check
 dt-mk-schema -j @"$work/schema-files" > "$work/proposed-schema.json"
@@ -149,6 +157,24 @@ cat "$work/proposed-validation.log"
 echo "PROPOSED_SCHEMA_EXIT_STATUS=$proposed_rc"
 test "$proposed_rc" -eq 0
 python3 "$root/integration/compare-schema-diagnostics.py" "$work/baseline.log" "$work/validation.log" "$work/proposed-validation.log"
+# 0.13.5: require the 11 documented OPP diagnostics to disappear without
+# altering the compiled DTB, or introducing new primary diagnostic lines.
+test "$review_dtb_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/validation.log" "$work/proposed-validation.log" <<'PYOPP'
+from pathlib import Path
+import sys
+
+def opp_errors(path):
+    return [line for line in Path(path).read_text().splitlines()
+            if ".dtb: opp-table-cpu" in line
+            and "(operating-points-v2-kryo-cpu):" in line
+            and ("'opp-avg-kBps'" in line or "'opp-suspend'" in line)]
+
+stock, proposed = map(opp_errors, sys.argv[1:])
+if len(stock) != 11 or proposed:
+    raise SystemExit(f"FAIL OPP diagnostic gate: stock={len(stock)} proposed={len(proposed)}")
+print("TINYHOME_0135_OPP_BINDING_PASS stock=11 proposed=0 (unchanged review DTB)")
+PYOPP
 echo 'TINYHOME_013_BINDING_REVIEW_PASS — local schema proposal only'
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
