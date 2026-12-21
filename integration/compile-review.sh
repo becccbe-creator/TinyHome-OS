@@ -1427,15 +1427,27 @@ if block.count(old) != 1:
 Path(sys.argv[2]).write_text(text[:start] + block.replace(old, "") + text[end:])
 print("PASS analog-only proposal supported by pinned driver and binding")
 PYANALOGPROPS
-# Reproduce the source rebuild for diagnostics, without adopting it.
+# Rebuild the source proposal with the original q6afecc phandle reserved
+# in the disposable board source. Removing the earlier clock reference
+# renumbered phandles, as observed in CI 50854500686. The pinned DTC
+# get_node_phandle() skips already assigned values. No new board ID or wiring.
 analog_source=arch/arm64/boot/dts/qcom/pm8953.dtsi
+analog_board="arch/arm64/boot/dts/qcom/$target.dts"
+clock_provider="$(fdtget -t s "$dtb" /__symbols__ q6afecc)"
+clock_phandle="$(fdtget -t x "$dtb" "$clock_provider" phandle)"
+[[ "$clock_phandle" =~ ^[0-9a-fA-F]+$ ]]
+test "$clock_phandle" != 0
+test "$clock_phandle" != ffffffff
 cp "$analog_source" "$work/pre-analog-props.dtsi"
+cp "$analog_board" "$work/pre-analog-board.dts"
 cp "$work/analog-proposed.dtsi" "$analog_source"
+printf '\n&q6afecc { phandle = <0x%s>; };\n' "$clock_phandle" >> "$analog_board"
 git diff --check
 rm "$dtb"
 make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
 cp "$dtb" "$work/source-analog-props.dtb"
 cp "$work/pre-analog-props.dtsi" "$analog_source"
+cp "$work/pre-analog-board.dts" "$analog_board"
 cp "$work/pre-analog-props.dtb" "$dtb"
 command -v fdtput
 analog_path="$(fdtget -t s "$dtb" /__symbols__ wcd_codec)"
@@ -1468,8 +1480,11 @@ print("PASS only three analog properties removed; digital clocks and all other D
 PYANALOGPROPSDIFF
 # Compare the source-built candidate too. If it differs, print evidence
 # and explicitly keep it unapproved; the FDT-only proposal is independent.
-dtc -q -I dtb -O dts "$work/source-analog-props.dtb" > "$work/source-analog-props.dts"
-python3 - "$work/post-analog-props.dts" "$work/source-analog-props.dts" <<'PYANALOGSOURCEDELTA'
+# Canonical sorting ignores serialization order, but not any values,
+# nodes, references, or reserve-map entries.
+dtc -q -s -I dtb -O dts "$dtb" > "$work/controlled-analog-sorted.dts"
+dtc -q -s -I dtb -O dts "$work/source-analog-props.dtb" > "$work/source-analog-props.dts"
+python3 - "$work/controlled-analog-sorted.dts" "$work/source-analog-props.dts" <<'PYANALOGSOURCEDELTA'
 from pathlib import Path
 import difflib
 import sys
@@ -1481,6 +1496,12 @@ else:
     print(f"ANALOG_SOURCE_REBUILD_UNAPPROVED diff_lines={len(delta)}")
     print("\n".join(delta[:120]))
 PYANALOGSOURCEDELTA
+if cmp -s "$work/controlled-analog-sorted.dts" "$work/source-analog-props.dts"; then
+    cp "$work/source-analog-props.dtb" "$dtb"
+    echo "ANALOG_SOURCE_CANDIDATE_SELECTED (exact canonical match; compile review only)"
+else
+    echo "ANALOG_FDT_ONLY_CANDIDATE_SELECTED (source delta unresolved; compile review only)"
+fi
 analog_props_rc=0
 dt-validate -s "$work/modem-review-schema.json" "$dtb" > "$work/analog-props-validation.log" 2>&1 || analog_props_rc=$?
 cat "$work/analog-props-validation.log"
@@ -1502,7 +1523,7 @@ if sum(expected.values()) != 2 or before - after != expected or after - before o
     raise SystemExit(f"FAIL analog properties delta: removed={before-after} added={after-before}")
 if not all(s.startswith("pmic@2 (qcom,pmi8950):") and "fuel-gauge@4000" in s and "smbchager@1000" in s for s in after):
     raise SystemExit("FAIL unresolved power diagnostic changed")
-print("TINYHOME_01320_ANALOG_PROPS_PASS before=3 after=1 removed=2 added=0 (DTB-only proposal; source rebuild and power diagnostic unresolved)")
+print("TINYHOME_01320_ANALOG_PROPS_PASS before=3 after=1 removed=2 added=0 (controlled proposal; see source-equivalence marker; power diagnostic unresolved)")
 PYANALOGPROPSGATE
 # Thermal review: verify inherited SoC/PMIC sensor graph and kernel software
 # cooling/shutdown paths. No new trip values or hardware enablement.
@@ -1547,7 +1568,18 @@ check(strings(pmic,"compatible"), ["qcom,spmi-temp-alarm"], "PMIC alarm identity
 check(nums(pmic,"reg"), [0x2400], "PMIC alarm register")
 check(nums(pmic,"interrupts"), [0,0x24,0,1], "PMIC inherited IRQ")
 check(strings(pmic,"io-channel-names"), ["thermal"], "PMIC thermal channel name")
-check(nums(pmic,"io-channels"), ph("pm8953_vadc")+[6], "PMIC die ADC link")
+# Read the actual legacy VADC constant, not the unrelated ADC5 channel.
+import re
+header = Path("include/dt-bindings/iio/qcom,spmi-vadc.h").read_text()
+match = re.search(r"^#define\s+VADC_DIE_TEMP\s+(0x[0-9a-fA-F]+)\s*$", header, re.M)
+check(match is not None, True, "legacy VADC die-temperature constant exists")
+die_channel = int(match.group(1),16)
+check(die_channel, 8, "pinned legacy VADC die-temperature channel")
+vadc = node("pm8953_vadc")
+check(nums(vadc,"#io-channel-cells"), [1], "legacy VADC selector cells")
+check(nums(vadc+"/channel@"+format(die_channel,"x"),"reg"), [die_channel], "legacy VADC die-temperature child")
+check(nums(pmic,"io-channels"), ph("pm8953_vadc")+[die_channel], "PMIC die ADC link")
+check("VADC_CHAN_TEMP(DIE_TEMP, 0, SCALE_PMIC_THERM)" in Path("drivers/iio/adc/qcom-spmi-vadc.c").read_text(), True, "legacy VADC uses PMIC temperature scale")
 check(nums(pmic,"#thermal-sensor-cells"), [0], "PMIC sensor cells")
 zone="/thermal-zones/pm8953-thermal"
 check(nums(zone,"thermal-sensors"), ph("pm8953_temp"), "PMIC zone sensor")
