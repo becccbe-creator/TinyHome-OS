@@ -989,6 +989,206 @@ if sum(haptics.values()) != 8 or sum(atc.values()) != 2 or removed != haptics + 
     raise SystemExit(f"FAIL PMIC auxiliary schema delta: removed={removed} added={added}")
 print(f"TINYHOME_01317_PMIC_AUX_PASS before={sum(before.values())} after={sum(after.values())} removed=10 added=0 (unchanged DTB, disabled)")
 PYAUXGATE
+# 0.13.18: resolve the duplicate schema identity reported by dt-mk-schema.
+# Preserve legacy electrical prerequisites for every enabled node. Only the
+# exact inherited disabled PMI8950 candidate may omit the unverified rate.
+pmic_id_sha="$(sha256sum "$dtb")"
+python3 - "$work/schema-files" <<'PYPMICID'
+from pathlib import Path
+import sys
+root = Path("Documentation/devicetree/bindings")
+legacy = root / "input/qcom,pmi8998-haptics.yaml"
+modern = root / "input/qcom,spmi-haptics.yaml"
+review = root / "input/qcom,pmi8950-haptics-review.yaml"
+parent = root / "mfd/qcom,spmi-pmic.yaml"
+old_id = "$id: http://devicetree.org/schemas/input/qcom,spmi-haptics.yaml#"
+new_id = "$id: http://devicetree.org/schemas/input/qcom,pmi8998-haptics.yaml#"
+def replace(text, old, new):
+    if text.count(old) != 1:
+        raise SystemExit("FAIL legacy haptics schema source changed: " + old)
+    return text.replace(old, new)
+if modern.read_text().count(old_id) != 1:
+    raise SystemExit("FAIL modern schema ID changed")
+src = Path("drivers/input/misc/pmi8998-haptics.c").read_text()
+if "val != HAP_PLAY_BUFFER && val != HAP_PLAY_DIRECT" not in src or "haptics->play_mode = HAP_PLAY_BUFFER;" not in src:
+    raise SystemExit("FAIL legacy mode source changed")
+text = replace(legacy.read_text(), old_id, new_id)
+text = replace(text, """        2 - HAP_PLAY_AUDIO
+        3 - HAP_PLAY_PWM
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [ 0, 1, 2, 3 ]
+    default: 2
+""", """    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [ 0, 1 ]
+    default: 1
+""")
+text = replace(text, """  - interrupts
+  - qcom,wave-play-rate-us
+
+additionalProperties: false
+""", """  - interrupts
+  - interrupt-names
+
+# The inherited PMI8950 node is a disabled review candidate. Keep the
+# required wave rate for all other cases, including activation attempts.
+allOf:
+  - if:
+      properties:
+        compatible:
+          items:
+            - const: qcom,pmi8950-haptics
+            - const: qcom,pmi8998-haptics
+        status:
+          const: disabled
+      required:
+        - compatible
+        - status
+    else:
+      required:
+        - qcom,wave-play-rate-us
+
+additionalProperties: false
+""")
+legacy.write_text(text)
+text = parent.read_text()
+text = replace(text, """            const: qcom,pmi8950-haptics
+      required:
+        - compatible
+    then:
+      $ref: /schemas/input/qcom,pmi8950-haptics-review.yaml#
+""", """            const: qcom,pmi8998-haptics
+      required:
+        - compatible
+    then:
+      $ref: /schemas/input/qcom,pmi8998-haptics.yaml#
+""")
+parent.write_text(text)
+# Drop only our now-redundant local haptics schema, retaining the ATC schema.
+if not review.exists():
+    raise SystemExit("FAIL local review missing")
+review.unlink()
+paths = Path(sys.argv[1])
+lines = paths.read_text().splitlines()
+if lines.count(str(review)) != 1:
+    raise SystemExit("FAIL local schema list changed")
+paths.write_text("\n".join(line for line in lines if line != str(review)) + "\n")
+print("PASS corrected legacy schema ID; modern schema and ATC retained")
+PYPMICID
+git diff --check
+dt-mk-schema -j @"$work/schema-files" > "$work/pmic-id-schema.json" 2> "$work/pmic-id-schema.log"
+cat "$work/pmic-id-schema.log"
+python3 - "$work/pmic-id-schema.json" "$work/pmic-id-schema.log" <<'PYPMICIDS'
+import json
+from pathlib import Path
+import sys
+schemas = json.load(open(sys.argv[1]))
+for suffix in ("qcom,pmi8998-haptics.yaml", "qcom,spmi-haptics.yaml"):
+    ident = "http://devicetree.org/schemas/input/" + suffix
+    if sum(k.rstrip("#") == ident for k in schemas) != 1:
+        raise SystemExit("FAIL missing or ambiguous haptics schema " + ident)
+if any("ignoring duplicate" in l and "haptics.yaml" in l for l in Path(sys.argv[2]).read_text().splitlines()):
+    raise SystemExit("FAIL duplicate haptics schema ID remains")
+print("PASS both haptics schema IDs loaded without collision")
+PYPMICIDS
+pmic_id_rc=0
+dt-validate -s "$work/pmic-id-schema.json" "$dtb" > "$work/pmic-id-validation.log" 2>&1 || pmic_id_rc=$?
+cat "$work/pmic-id-validation.log"
+test "$pmic_id_rc" -eq 0
+test "$pmic_id_sha" = "$(sha256sum "$dtb")"
+python3 - "$work/pmic-aux-validation.log" "$work/pmic-id-validation.log" <<'PYPMICIDGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+if before != after or sum(after.values()) != 8:
+    raise SystemExit(f"FAIL haptics ID delta: removed={before-after} added={after-before}")
+print("TINYHOME_01318_PMIC_ID_PASS (two distinct schema IDs, unchanged 8 diagnostics and DTB)")
+PYPMICIDGATE
+# Correct the inherited analog codec register tuple: its PMIC parent has
+# #size-cells=0, so 0x200 was decoded as a second address, not a length.
+# No change to the clock properties, supplies, IRQs, status or compatible.
+cp "$dtb" "$work/pre-analog-reg.dtb"
+python3 - "$dtb" <<'PYANALOG'
+from pathlib import Path
+import subprocess
+import sys
+dtb = sys.argv[1]
+def fdt(path, prop, kind="s"):
+    return subprocess.check_output(["fdtget", "-t", kind, dtb, path, prop], text=True).split()
+node = fdt("/__symbols__", "wcd_codec")[0]
+parent = node.rsplit("/", 1)[0]
+for actual, expected, what in (
+    (fdt(parent, "#address-cells", "u"), ["1"], "parent address cells"),
+    (fdt(parent, "#size-cells", "u"), ["0"], "parent size cells"),
+    (fdt(node, "status"), ["disabled"], "codec disabled"),
+    (fdt(fdt("/__symbols__", "spmi_bus")[0], "status"), ["disabled"], "SPMI disabled"),
+    (fdt(node, "compatible"), ["qcom,pm8916-wcd-analog-codec"], "codec compatible"),
+    (fdt(node, "reg", "u"), ["61440", "512"], "inherited malformed register"),
+):
+    if actual != expected:
+        raise SystemExit("FAIL ANALOG " + what)
+    print("PASS ANALOG " + what)
+binding = Path("Documentation/devicetree/bindings/sound/qcom,pm8916-wcd-analog-codec.yaml").read_text()
+src = Path("sound/soc/codecs/msm8916-wcd-analog.c").read_text()
+if "  reg:\n    maxItems: 1\n" not in binding or "reg = <0xf000>;" not in binding:
+    raise SystemExit("FAIL analog binding changed")
+if "(0xf000)" not in src or "dev_get_regmap(component->dev->parent, NULL)" not in src:
+    raise SystemExit("FAIL analog register source changed")
+p = Path("arch/arm64/boot/dts/qcom/pm8953.dtsi")
+text = p.read_text()
+start = text.index("wcd_codec: audio-codec@f000 {")
+end = text.index("\n\t\t};", start)
+node = text[start:end]
+old, new = "reg = <0xf000 0x200>;", "reg = <0xf000>;"
+if node.count(old) != 1:
+    raise SystemExit("FAIL analog DTS source changed")
+p.write_text(text[:start] + node.replace(old, new) + text[end:])
+PYANALOG
+git diff --check
+rm "$dtb"
+make -j"$(nproc)" DTC_FLAGS=-@ "qcom/$target.dtb"
+analog_node="$(fdtget -t s "$dtb" /__symbols__ wcd_codec)"
+test "$(fdtget -t u "$dtb" "$analog_node" reg)" = "61440"
+test "$(fdtget -t s "$dtb" "$analog_node" status)" = disabled
+dtc -q -I dtb -O dts "$work/pre-analog-reg.dtb" > "$work/pre-analog-reg.dts"
+dtc -q -I dtb -O dts "$dtb" > "$work/post-analog-reg.dts"
+python3 - "$work/pre-analog-reg.dts" "$work/post-analog-reg.dts" <<'PYANALOGDIFF'
+from pathlib import Path
+import sys
+before, after = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+if len(before) != len(after):
+    raise SystemExit("FAIL analog DTB line count changed")
+changes = [(x.strip(), y.strip()) for x,y in zip(before, after) if x != y]
+if changes != [("reg = <0xf000 0x200>;", "reg = <0xf000>;")]:
+    raise SystemExit(f"FAIL unexpected analog DTB delta {changes[:10]}")
+print("PASS analog register correction only; all other DTB properties preserved")
+PYANALOGDIFF
+analog_rc=0
+dt-validate -s "$work/pmic-id-schema.json" "$dtb" > "$work/analog-reg-validation.log" 2>&1 || analog_rc=$?
+cat "$work/analog-reg-validation.log"
+test "$analog_rc" -eq 0
+python3 - "$work/pmic-id-validation.log" "$work/analog-reg-validation.log" <<'PYANALOGGATE'
+from collections import Counter
+from pathlib import Path
+import sys
+def primary(path):
+    lines = Path(path).read_text().splitlines()
+    if any("Traceback (most recent call last)" in l for l in lines):
+        raise SystemExit("FAIL validator traceback")
+    return Counter(l.split(".dtb: ", 1)[1] for l in lines if ".dtb: " in l)
+before, after = map(primary, sys.argv[1:])
+expected = Counter({s: n for s,n in before.items() if s.startswith((
+    "pmic@1 (qcom,pm8953): audio-codec@f000:reg:",
+    "audio-codec@f000 (qcom,pm8916-wcd-analog-codec): reg:"))})
+if sum(expected.values()) != 2 or before - after != expected or after - before:
+    raise SystemExit(f"FAIL analog register delta: removed={before-after} added={after-before}")
+print(f"TINYHOME_01318_ANALOG_REG_PASS before={sum(before.values())} after={sum(after.values())} removed=2 added=0 (one address, codec disabled)")
+PYANALOGGATE
 # Battery safety review: preserve disabled charger and fuel gauge.
 # Pinned drivers use IRQ names and the charger requires battery information;
 # this records unresolved prerequisites, not approval of electrical wiring.
