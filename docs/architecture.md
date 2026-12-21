@@ -1,25 +1,26 @@
-# Architecture decision — Build 0.1
+# Architecture decision — headless server priority (2026-12-21)
 
 Target: Lenovo TB-X704F, Snapdragon 625 (MSM8953), 4 GB RAM.
 
-Mandatory: locally install and run our own Android APKs on the tablet, in addition to hosting Home Assistant. APKs must remain private unless their owner explicitly publishes them.
+The owner has chosen the Linux-first TinyHome OS server path without requiring local APK installation. HomeServerManager remains an Android client on a separate device. Preserve existing server and hardware editions; Android-runtime and Android-derived experiments remain optional, separate paths, not acceptance gates for the headless server.
 
-## Two paths
+## Primary path
 
-1. Linux-first experiment: minimal Alpine ARM64 userspace with a device-specific maintained Linux kernel, then evaluate an Android runtime (Waydroid or equivalent). Waydroid requires Android binder support, suitable shared-memory support, namespaces, LXC, a compatible graphics/display stack, and available Android images. None are verified for TB-X704F. Alpine compatibility and memory footprint also require testing.
-2. Fallback: a device-specific minimal Android/AOSP/LineageOS-derived system for native APK support, with Linux server services as feasible. This is not a guarantee of modern Android, updated kernel, or official Home Assistant support.
+Minimal ARM64 Linux userspace and a device-specific maintained kernel. Prioritize proven Wi-Fi, storage, safe charging and thermal behavior, Home Assistant operation, automatic start, remote administration and backup. A local graphical interface is optional. Do not equate container or compile tests with physical hardware operation.
 
-Do not choose permanent installation until the APK and server acceptance criteria pass. A rootfs archive is not an Android APK or a Lenovo boot image.
+## Optional APK paths (preserved)
 
-## Build 0.1 scope
+1. Prior Linux-first Android runtime experiment: Waydroid or equivalent, requiring Binder, namespaces, LXC, a suitable graphics/display stack and Android images. None are verified for TB-X704F.
+2. Device-specific minimal Android/AOSP/LineageOS-derived system for native APK support, with Linux server services as feasible. This is not a guarantee of modern Android, updated kernel or official Home Assistant support.
 
-Build and exercise an ARM64 Alpine userspace on a public standard GitHub runner. Produce a compressed root filesystem for investigation only. This does not emulate Lenovo hardware, boot a tablet, run Waydroid, or start Home Assistant. The diagnostic script reports runner/container kernel information, which cannot establish the tablet's capabilities.
+APK compatibility, private app tests and simultaneous HA/Android operation are acceptance requirements only for an optional APK edition. Keep APKs private unless their owner explicitly publishes them.
 
-## Acceptance gates
+## Evidence and acceptance gates
 
-- Recoverable backup, verified restore procedure, no bootloader unlocking or flashing until explicit approval.
-- Maintained kernel, stable Wi-Fi, storage, safe charging and thermal behavior.
-- APK install, launch, touch input, network, persistent data, suspend/wake and restart verified with at least one of our real apps (private test, no personal data uploaded).
-- Home Assistant on an isolated test configuration; supported Container installation preferred where feasible; verify discovery, local connectivity and restart.
-- Simultaneous HA and Android app operation measured for RAM, responsiveness and stability.
-- Seven-day test before considering migration; rollback plan and user approval required.
+- Build 0.1: ARM64 Alpine userspace prototype, not a tablet boot image.
+- Hardware build #5, commit bd486bd0dc9c1d4a255a11917e296f09ed7eff2a: 17 built-in driver candidates compiled; primary Device Tree diagnostics reduced from 59 to 54 by two local schema proposals, no new primary diagnostics. See https://github.com/becccbe-creator/TinyHome-OS/actions/runs/50728741057. The DTB is not approved for boot.
+- Verify WLAN board-specific radio, firmware provenance and licensing; USB connector/role wiring; storage wiring and card-detect polarity; battery/charging and thermal policy. No guessed values or activation.
+- Maintained kernel, stable Wi-Fi, storage, safe charging and thermal behavior confirmed on a controlled physical test only after a recoverable backup, verified restore procedure, and explicit owner approval.
+- Test Home Assistant with an isolated configuration; prefer a supported Container installation where feasible. Verify discovery, local connectivity, restart, backup and resource usage.
+- Seven-day stability test before considering migration; rollback plan and user approval required.
+- No flash, reset, bootloader unlock, bootable release or physical device changes under current authorization. A rootfs archive is not an APK or a Lenovo boot image.
