@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# Test the administration interface without running real package operations.
+sh "$root/admin/test-admin.sh"
+echo "TINYHOME_0132_ADMIN_PLAN_PASS (planning only)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 test "$(uname -m)" = aarch64
