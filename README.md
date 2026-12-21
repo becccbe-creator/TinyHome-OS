@@ -2,9 +2,9 @@
 
 Minimal ARM64 Linux OS research for Lenovo TB-X704F (Snapdragon 625, 4 GB RAM) and Home Assistant.
 
-**Mandatory requirement:** install and run our own Android APKs locally on the tablet. Linux-first with an Android runtime is experimental; minimal Android is a fallback if compatibility cannot be achieved. See [architecture and acceptance gates](docs/architecture.md).
+**Primary goal:** a headless Linux Home Assistant server. Local Android APK support is optional and is not required for the server edition. HomeServerManager can monitor the server from another Android device. Existing APK experiments are preserved. See [architecture and acceptance gates](docs/architecture.md).
 
-## Build 0.1
+## Initial prototype — Build 0.1
 
 This repository is a userspace prototype, not a bootable or flashable OS. The first CI job builds an ARM64 Alpine container, runs a smoke test, exports the root filesystem and records its SHA-256 checksum. Kernel diagnostics in CI describe the runner, not the tablet.
 
