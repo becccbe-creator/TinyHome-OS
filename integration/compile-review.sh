@@ -106,8 +106,49 @@ for name, group in (("COMMON", base & review), ("REVIEW_ONLY", review-base), ("B
 print("SCHEMA_COMPARISON_DIAGNOSTIC_ONLY")
 PY
 test "$base_rc" -eq 0
+# 0.13: review two binding defects observed in CI run 50684499365.
+# Stock review: 59 primary diagnostics; synthetic baseline: 56.
+# The binding proposal runs on the SAME DTB; never edit power settings,
+# compatible strings in the DTB, or disabled nodes to silence diagnostics.
+test "$schema_rc" -eq 0
+python3 - <<'PYBIND'
+from pathlib import Path
+import re
+
+def replace_once(path, old, new):
+    p = Path(path)
+    text = p.read_text(encoding="utf-8")
+    if text.count(old) != 1:
+        raise SystemExit("FAIL binding source changed: " + path)
+    p.write_text(text.replace(old, new), encoding="utf-8")
+
+# Register the existing board identity under its actual MSM8953 fallback.
+replace_once("Documentation/devicetree/bindings/arm/qcom.yaml",
+             "              - flipkart,rimob\n              - motorola,potter",
+             "              - flipkart,rimob\n              - lenovo,tb-x704f\n              - motorola,potter")
+# In the pinned RPM binding, the old regexp matches "status" via bare s.
+# Group and anchor ALL alternatives, and require digits on numbered rails.
+old = "^((s|l|lvs|5vs)[0-9]*)|(boost-bypass)|(bob)$"
+new = "^(?:(?:s|l|lvs|5vs)[0-9]+|boost-bypass|bob)$"
+for name in ("s1", "l5", "lvs1", "5vs2", "boost-bypass", "bob"):
+    assert re.search(new, name), name
+for name in ("status", "s", "l", "supply", "l5-extra", "prefixbob"):
+    assert not re.search(new, name), name
+replace_once("Documentation/devicetree/bindings/regulator/qcom,smd-rpm-regulator.yaml",
+             old, new)
+PYBIND
+git diff --check
+dt-mk-schema -j @"$work/schema-files" > "$work/proposed-schema.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$work/proposed-schema.json"
+proposed_rc=0
+dt-validate -s "$work/proposed-schema.json" "$dtb" > "$work/proposed-validation.log" 2>&1 || proposed_rc=$?
+cat "$work/proposed-validation.log"
+echo "PROPOSED_SCHEMA_EXIT_STATUS=$proposed_rc"
+test "$proposed_rc" -eq 0
+python3 "$root/integration/compare-schema-diagnostics.py" "$work/baseline.log" "$work/validation.log" "$work/proposed-validation.log"
+echo 'TINYHOME_013_BINDING_REVIEW_PASS — local schema proposal only'
 # Compile built-in candidates; no uploaded Image or DTB and no boot testing.
 test "$missing" -eq 0
 make -j"$(nproc)" Image
 test -s arch/arm64/boot/Image
-echo 'TINYHOME_0122_COMPILE_PASS — NOT a bootable tablet release'
+echo 'TINYHOME_013_COMPILE_PASS — NOT a bootable tablet release'
