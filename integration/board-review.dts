@@ -100,6 +100,10 @@
 &pmi8950_fg { status = "disabled"; };
 &pmi8950_wled { status = "disabled"; };
 
+/* External legacy gauge at I2C2 0x55 is not identified. Keep its
+ * controller disabled explicitly; do not instantiate a guessed driver. */
+&i2c_2 { status = "disabled"; };
+
 /* Legacy Goodix address is 0x5d on i2c_3. Exact modern compatible
  * is not confirmed, so do not instantiate a pretend chip. */
 &i2c_3 { status = "disabled"; };

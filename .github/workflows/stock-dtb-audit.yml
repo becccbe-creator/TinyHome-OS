@@ -9,6 +9,9 @@ on:
       - 'hardware-reference/regulator_review.py'
       - 'hardware-reference/test_regulator_review.py'
       - 'hardware-reference/regulator-review.md'
+      - 'hardware-reference/power_review.py'
+      - 'hardware-reference/test_power_review.py'
+      - 'hardware-reference/power-review.md'
       - 'integration/board-review.dts'
       - '.github/workflows/stock-dtb-audit.yml'
   workflow_dispatch:
@@ -25,7 +28,15 @@ jobs:
       - run: |
           python3 -m unittest discover -s hardware-reference -p test_stock_dtb_audit.py -v
           python3 -m unittest discover -s hardware-reference -p test_regulator_review.py -v
+          python3 -m unittest discover -s hardware-reference -p test_power_review.py -v
       - name: Compare pinned modern regulator driver and disabled board
         run: |
           curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/msm8953-mainline/linux/9e921a3c1eeba9c9826824c8aad6b288227c2682/drivers/regulator/qcom_smd-regulator.c' -o "$RUNNER_TEMP/qcom_smd-regulator.c"
           python3 hardware-reference/regulator_review.py "$RUNNER_TEMP/qcom_smd-regulator.c" integration/board-review.dts
+      - name: Compare pinned charger, fuel gauge and TSENS
+        run: |
+          base='https://raw.githubusercontent.com/msm8953-mainline/linux/9e921a3c1eeba9c9826824c8aad6b288227c2682'
+          for path in arch/arm64/boot/dts/qcom/pmi8950.dtsi arch/arm64/boot/dts/qcom/msm8953.dtsi drivers/power/supply/qcom-smbchg.c drivers/power/supply/pmi8994_fg.c; do
+            curl --fail --silent --show-error --location --retry 2 "$base/$path" -o "$RUNNER_TEMP/${path##*/}"
+          done
+          python3 hardware-reference/power_review.py "$RUNNER_TEMP/pmi8950.dtsi" "$RUNNER_TEMP/msm8953.dtsi" "$RUNNER_TEMP/qcom-smbchg.c" "$RUNNER_TEMP/pmi8994_fg.c" integration/board-review.dts

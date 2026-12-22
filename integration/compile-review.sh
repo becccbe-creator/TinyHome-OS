@@ -87,7 +87,7 @@ dtb="arch/arm64/boot/dts/qcom/$target.dtb"
 test "$(fdtget -t u "$dtb" / qcom,board-id)" = "11 0"
 test "$(fdtget -t u "$dtb" / qcom,msm-id)" = "293 0 304 0"
 fdtget -t s "$dtb" / compatible | grep -w 'lenovo,tb-x704f'
-for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5 mpss ipa; do
+for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_2 i2c_3 i2c_5 mpss ipa; do
     node="$(fdtget -t s "$dtb" /__symbols__ "$symbol")"
     test "$(fdtget -t s "$dtb" "$node" status)" = disabled
     echo "PASS REVIEW_NODE_DISABLED $symbol"
@@ -1784,7 +1784,7 @@ PYIO
 # must apply to the same source-built review DTB, not a fallback or stale file.
 cmp -s "$work/source-analog-props.dtb" "$dtb"
 test "$thermal_sha" = "$(sha256sum "$dtb")"
-for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_3 i2c_5 mpss ipa wcd_codec; do
+for symbol in tinyhome_review_regulators hsusb_phy sdhc_1 sdhc_2 wcnss usb3 gpu mdss spmi_bus pmi8950_smbcharger pmi8950_fg pmi8950_wled i2c_2 i2c_3 i2c_5 mpss ipa wcd_codec; do
     node="$(fdtget -t s "$dtb" /__symbols__ "$symbol")"
     test "$(fdtget -t s "$dtb" "$node" status)" = disabled
     echo "PASS FINAL_REVIEW_NODE_DISABLED $symbol"
