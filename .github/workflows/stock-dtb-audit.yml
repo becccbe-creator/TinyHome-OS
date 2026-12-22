@@ -1,0 +1,19 @@
+name: Stock DTB offline audit tests
+on:
+  push:
+    branches: [hardware-integration]
+    paths:
+      - 'hardware-reference/stock_dtb_audit.py'
+      - 'hardware-reference/test_stock_dtb_audit.py'
+      - 'hardware-reference/stock-dtb-audit.md'
+      - '.github/workflows/stock-dtb-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s hardware-reference -p test_stock_dtb_audit.py -v
