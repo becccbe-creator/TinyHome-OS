@@ -6,6 +6,10 @@ on:
       - 'hardware-reference/stock_dtb_audit.py'
       - 'hardware-reference/test_stock_dtb_audit.py'
       - 'hardware-reference/stock-dtb-audit.md'
+      - 'hardware-reference/regulator_review.py'
+      - 'hardware-reference/test_regulator_review.py'
+      - 'hardware-reference/regulator-review.md'
+      - 'integration/board-review.dts'
       - '.github/workflows/stock-dtb-audit.yml'
   workflow_dispatch:
 permissions:
@@ -16,4 +20,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - run: python3 -m unittest discover -s hardware-reference -p test_stock_dtb_audit.py -v
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s hardware-reference -p test_stock_dtb_audit.py -v
+          python3 -m unittest discover -s hardware-reference -p test_regulator_review.py -v
+      - name: Compare pinned modern regulator driver and disabled board
+        run: |
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/msm8953-mainline/linux/9e921a3c1eeba9c9826824c8aad6b288227c2682/drivers/regulator/qcom_smd-regulator.c' -o "$RUNNER_TEMP/qcom_smd-regulator.c"
+          python3 hardware-reference/regulator_review.py "$RUNNER_TEMP/qcom_smd-regulator.c" integration/board-review.dts
